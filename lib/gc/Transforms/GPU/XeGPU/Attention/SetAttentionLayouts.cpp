@@ -297,6 +297,13 @@ struct SetAttentionLayouts final
 
       auto dpasOps = gc::attention::collectDpasOps(forOp);
       if (dpasOps.size() < 2) return;
+      // A matmul whose contraction starts from another dpas (e.g. the start
+      // value of factor-dequant) is not attention: each dpas only accumulates
+      // into the next one. Its layouts are set by SetLayouts.
+      if (llvm::all_of(llvm::drop_begin(dpasOps), [](xegpu::DpasOp dpas) {
+            return dpas.getAcc() && dpas.getAcc().getDefiningOp<xegpu::DpasOp>();
+          }))
+        return;
 
       // Set layouts on dpas and loads inside the for loop.
       if (setDpasAndLoadLayouts(forOp, flatBlockSize, /*isTail=*/false))

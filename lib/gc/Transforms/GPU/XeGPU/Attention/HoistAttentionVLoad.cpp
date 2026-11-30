@@ -132,6 +132,11 @@ struct HoistAttentionVLoad final
 
       // We're looking for flash-attention pattern with at least 2 dpas ops
       if (dpasOps.size() < 2) return;
+      // Not attention: every dpas accumulates into the next one.
+      if (llvm::all_of(llvm::drop_begin(dpasOps), [](xegpu::DpasOp dpas) {
+            return dpas.getAcc() && dpas.getAcc().getDefiningOp<xegpu::DpasOp>();
+          }))
+        return;
 
       // Take the first and second dpas operations
       xegpu::DpasOp firstDpas = dpasOps[0];
