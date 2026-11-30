@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
+#include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Dialect/XeGPU/IR/XeGPU.h"
 #include "mlir/Dialect/XeGPU/uArch/IntelGpuXe2.h"
 #include "mlir/IR/PatternMatch.h"
@@ -102,6 +103,32 @@ template <typename OpTy> struct StorePattern : OpRewritePattern<OpTy> {
     return success();
   }
 };
+
+// A transpose that only moves unit dimensions does not move any element, so it
+// is a shape_cast. Layout propagation handles a shape_cast of a row loaded with
+// a sub-byte element type, but not a transpose of it.
+struct UnitDimTransposePattern : OpRewritePattern<vector::TransposeOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(vector::TransposeOp op,
+                                PatternRewriter &rewriter) const override {
+    VectorType srcTy = op.getSourceVectorType();
+    if (srcTy.isScalable()) return failure();
+    int64_t last = -1;
+    for (int64_t d : op.getPermutation()) {
+      if (srcTy.getDimSize(d) == 1) continue;
+      if (d < last) return failure();
+      last = d;
+    }
+    rewriter.replaceOpWithNewOp<vector::ShapeCastOp>(op, op.getResultVectorType(),
+                                                     op.getVector());
+    return success();
+  }
+};
+
+// For kernels with the `a_load_width` attribute (W, e.g. 32), loads the dpas A
+// operand, an [R, K] f16 tile with R <= 32, in [R, W] blocks instead of the
+// [8, 16] blocks of the dpas, and issues the load first in the loop body:
 
 // For kernels with the `a_load_width` attribute W, gives the loads of the
 // dpas A operand an [R, W] instruction block instead of the [8, 16] block of
@@ -205,6 +232,7 @@ struct SetLayouts final : ::mlir::gc::impl::SetLayoutsBase<SetLayouts> {
     patterns.add<DpasPattern>(&getContext());
     patterns.add<StorePattern<xegpu::StoreNdOp>>(&getContext());
     patterns.add<StorePattern<xegpu::StoreScatterOp>>(&getContext());
+    patterns.add<UnitDimTransposePattern>(&getContext());
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns))))
       signalPassFailure();
     // After DpasPattern: uses the layouts of the dpas ops.
