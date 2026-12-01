@@ -11,6 +11,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include <algorithm>
 
 using namespace mlir;
@@ -32,10 +33,18 @@ struct SetKernelDepends final
           forallOp->getAttr(GC_ATTR_KERNEL_NAME));
       if (!kernelName) return WalkResult::skip();
 
-      for (auto result : forallOp.getResults()) {
-        for (auto user : result.getUsers()) {
+      SmallVector<Value> pending(forallOp.getResults());
+      llvm::SmallPtrSet<Operation *, 16> visited;
+      while (!pending.empty()) {
+        auto value = pending.pop_back_val();
+        for (auto user : value.getUsers()) {
+          if (!visited.insert(user).second) continue;
           auto kernel = getKernelLoop(user);
-          if (!kernel) continue;
+          if (!kernel) {
+            llvm::append_range(pending, user->getResults());
+            continue;
+          }
+          if (kernel == forallOp) continue;
           KernelAttrs attrs(kernel, getAttrValue<StringRef>(
                                         kernel->getAttr(GC_ATTR_KERNEL_NAME)));
           SmallVector<StringRef> depends =
@@ -45,7 +54,6 @@ struct SetKernelDepends final
             depends.push_back(kernelName.getValue());
             attrs.setDepends(depends);
           }
-          break;
         }
       }
 
