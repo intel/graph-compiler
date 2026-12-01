@@ -21,6 +21,7 @@ def swiglu_mlir(experts, reduction, columns, layout):
         metadata_stride=channels * (reduction // 64),
     )
     arguments = []
+    conversions = []
     operations = []
     branches = ("stacked",) if layout == "stacked" else ("gate", "up")
     for branch in branches:
@@ -32,7 +33,7 @@ def swiglu_mlir(experts, reduction, columns, layout):
         %${branch}_weights: memref<${experts}x${channels}x${reduction}xi4>"""
             ).substitute(branch=branch, **dimensions)
         )
-        operations.append(
+        conversions.append(
             Template(
                 """
     %${branch}_scale = bufferization.to_tensor %${branch}_scales restrict writable
@@ -41,6 +42,12 @@ def swiglu_mlir(experts, reduction, columns, layout):
         : memref<${experts}x${channels}x${groups}xi4, strided<[${metadata_stride}, 1, ${channels}]>> to tensor<${experts}x${channels}x${groups}xi4>
     %${branch}_weight = bufferization.to_tensor %${branch}_weights restrict writable
         : memref<${experts}x${channels}x${reduction}xi4> to tensor<${experts}x${channels}x${reduction}xi4>
+"""
+            ).substitute(branch=branch, **dimensions)
+        )
+        operations.append(
+            Template(
+                """
     %${branch}_empty = tensor.empty() : tensor<${experts}x${channels}x${reduction}xf16>
     %${branch}_dequant = linalg.generic {
         indexing_maps = [#identity, #metadata, #metadata, #identity],
@@ -57,7 +64,8 @@ def swiglu_mlir(experts, reduction, columns, layout):
         linalg.yield %scaled : f16
     } -> tensor<${experts}x${channels}x${reduction}xf16>
     %${branch}_output = tensor.empty(%rows) : tensor<?x${channels}xf16>
-    %${branch}_init = linalg.fill ins(%zero : f16) outs(%${branch}_output : tensor<?x${channels}xf16>) -> tensor<?x${channels}xf16>
+    %${branch}_fill_value = arith.constant 0.0 : f16
+    %${branch}_init = linalg.fill ins(%${branch}_fill_value : f16) outs(%${branch}_output : tensor<?x${channels}xf16>) -> tensor<?x${channels}xf16>
     %${branch}_result = linalgx.grouped_matmul <indexing_maps = [#lhs, #rhs, #expert, #result]>
         ins(%tokens_tensor, %${branch}_dequant, %offsets_tensor
           : tensor<?x${reduction}xf16>, tensor<${experts}x${channels}x${reduction}xf16>, tensor<${experts}xi32>)
@@ -65,6 +73,8 @@ def swiglu_mlir(experts, reduction, columns, layout):
 """
             ).substitute(branch=branch, **dimensions)
         )
+    if layout == "split":
+        operations.reverse()
     if layout == "stacked":
         operations.append(
             Template(
@@ -92,7 +102,7 @@ module {
     %tokens_tensor = bufferization.to_tensor %tokens restrict writable : memref<?x${reduction}xf16> to tensor<?x${reduction}xf16>
     %index_zero = arith.constant 0 : index
     %rows = tensor.dim %tokens_tensor, %index_zero : tensor<?x${reduction}xf16>
-    %zero = arith.constant 0.0 : f16
+    ${conversions}
     ${operations}
     %activation_empty = tensor.empty(%rows) : tensor<?x${columns}xf16>
     %activation = linalg.generic {indexing_maps = [#elementwise, #elementwise], iterator_types = ["parallel", "parallel"]}
@@ -118,6 +128,7 @@ module {
         reduction=reduction,
         columns=columns,
         arguments=", ".join(arguments),
+        conversions="\n".join(conversions),
         operations="\n".join(operations),
     )
 
@@ -170,6 +181,15 @@ def test_quantized_swiglu(run_e2e, layout, reduction, columns, counts):
 )
 def test_quantized_swiglu_original_size(run_e2e, layout, counts):
     run_quantized_swiglu(run_e2e, layout, 2048, 512, counts)
+
+
+def test_split_graph_order():
+    mlir = swiglu_mlir(256, 2048, 512, "split")
+    assert mlir.index("%gate_scales:") < mlir.index("%up_scales:")
+    assert mlir.index("%up_weight =") < mlir.index("%up_empty =")
+    assert mlir.index("%up_result =") < mlir.index("%gate_empty =")
+    assert mlir.index("%up_output =") < mlir.index("%up_fill_value =")
+    assert mlir.index("%gate_output =") < mlir.index("%gate_fill_value =")
 
 
 def test_fp16_accumulation_rounding():

@@ -86,7 +86,7 @@ build_ov() {
         -DMLIR_DIR="$MLIR_DIR" \
         -DLLVM_DIR="$llvm_dir" \
         -DENABLE_MLIR_FOR_GPU=ON \
-        -DENABLE_DEBUG_CAPS=ON \
+        -DENABLE_DEBUG_CAPS=OFF \
         -DLLVM_DYLINK=$GC_DYLINK \
         -DENABLE_INTEL_GPU=ON \
         -DENABLE_TESTS=ON \
