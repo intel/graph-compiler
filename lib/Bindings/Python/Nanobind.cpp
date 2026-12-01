@@ -5,14 +5,17 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <llvm/ADT/SmallVector.h>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/vector.h>
 
 #include "gc/GpuCompiler.h"
 #include "gc/Runtime/ZeGpuRuntime.h"
@@ -83,6 +86,44 @@ struct Usm {
     setLayout(cpu);
     auto addr = nb::cast<uintptr_t>(cpu.attr("data_ptr")());
     copyFrom(reinterpret_cast<void *>(addr), size);
+  }
+
+  Usm(const nb::object &tensor, const std::vector<int64_t> &logicalShape,
+      const std::vector<int64_t> &logicalStrides, unsigned elementBits,
+      bool shared = false)
+      : Usm(tensorSize(tensor), shared) {
+    if (!isArray(tensor))
+      throw std::invalid_argument("Explicit layouts require a NumPy array");
+    auto array = nb::cast<HostArray>(tensor);
+    if (logicalShape.empty() || logicalShape.size() != logicalStrides.size())
+      throw std::invalid_argument(
+          "Shape and strides must have the same nonzero rank");
+    if ((elementBits == 4 && array.dtype() != nb::dtype<uint8_t>()) ||
+        (elementBits != 4 && elementBits != array.dtype().bits) ||
+        elementBits == 0 || array.dtype().lanes != 1)
+      throw std::invalid_argument(
+          "Element width does not match the storage dtype");
+    size_t extent = 1;
+    bool empty = false;
+    for (size_t axis = 0; axis < logicalShape.size(); ++axis) {
+      if (logicalShape[axis] < 0 || logicalStrides[axis] < 0)
+        throw std::invalid_argument("Shape and strides must be nonnegative");
+      empty |= logicalShape[axis] == 0;
+      size_t count = logicalShape[axis] > 0 ? logicalShape[axis] - 1 : 0;
+      size_t stride = logicalStrides[axis];
+      if (stride &&
+          count > (std::numeric_limits<size_t>::max() - extent) / stride)
+        throw std::invalid_argument("Tensor layout is too large");
+      extent += count * stride;
+    }
+    if (empty) extent = 0;
+    if (extent > (std::numeric_limits<size_t>::max() - 7) / elementBits ||
+        (extent * elementBits + 7) / 8 != size)
+      throw std::invalid_argument(
+          "Storage size does not match the logical layout");
+    shape.assign(logicalShape.begin(), logicalShape.end());
+    strides.assign(logicalStrides.begin(), logicalStrides.end());
+    copyFrom(array.data(), size);
   }
 
   // Non-copyable
@@ -233,6 +274,11 @@ NB_MODULE(graph_compiler, m) {
       .def(nb::init<nb::object, bool>(), nb::arg("tensor"),
            nb::arg("shared") = false,
            "Allocate USM memory and copy the data from tensor.")
+      .def(nb::init<nb::object, const std::vector<int64_t> &,
+                    const std::vector<int64_t> &, unsigned, bool>(),
+           nb::arg("tensor"), nb::arg("shape"), nb::arg("strides"),
+           nb::arg("element_bits"), nb::arg("shared") = false,
+           "Copy storage with an explicit logical shape and element strides.")
       .def("to", &Usm::to, nb::arg("tensor"),
            "Copy the data from USM to the given tensor.");
 }
