@@ -6,8 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef GC_TRANSFORMS_GPU_ATTENTIONOPTIMIZATIONS_UTILS_H
-#define GC_TRANSFORMS_GPU_ATTENTIONOPTIMIZATIONS_UTILS_H
+#ifndef GC_TRANSFORMS_GPU_XEGPU_ATTENTION_ATTENTIONUTILS_H
+#define GC_TRANSFORMS_GPU_XEGPU_ATTENTION_ATTENTIONUTILS_H
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/XeGPU/IR/XeGPU.h"
@@ -41,4 +41,4 @@ xegpu::LayoutAttr makeLayout(MLIRContext *ctx, ArrayRef<int32_t> sgLayout,
 
 } // namespace mlir::gc::attention
 
-#endif // GC_TRANSFORMS_GPU_ATTENTIONOPTIMIZATIONS_UTILS_H
+#endif // GC_TRANSFORMS_GPU_XEGPU_ATTENTION_ATTENTIONUTILS_H

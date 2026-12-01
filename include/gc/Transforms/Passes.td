@@ -11,6 +11,10 @@
 
 include "mlir/Pass/PassBase.td"
 
+//===----------------------------------------------------------------------===//
+// Preprocess (lib/gc/Transforms/GPU/Preprocess)
+//===----------------------------------------------------------------------===//
+
 def GpuDeviceProps : Pass<"gpu-dev-props", "ModuleOp"> {
   let summary = "Set GPU device properties.";
   let description = [{
@@ -29,6 +33,33 @@ def GpuDeviceProps : Pass<"gpu-dev-props", "ModuleOp"> {
                "Subgroup sizes supported by the device.">
     ];
 }
+
+def TensorConcatToLinalg : Pass<"tensor-concat-to-linalg", "func::FuncOp"> {
+  let summary = "Convert tensor.concat to linalg operations.";
+  let description = [{
+    Eliminate tensor.concat by routing producers into output subviews
+    or convert to linalg.copy.
+  }];
+}
+
+def TensorReshapeToLinalg : Pass<"tensor-reshape-to-linalg", "func::FuncOp"> {
+  let summary = "Convert tensor.expand_shape/collapse_shape to linalg ops, if possible.";
+  let description = [{
+    Replaces tensor.expand_shape and tensor.collapse_shape with linalg.pack
+    and linalg.unpack or linalg.broadcast, if possible.
+  }];
+}
+
+def Decomposition : Pass<"decomposition", "func::FuncOp"> {
+  let summary = "Decompose complex operations.";
+  let description = [{
+    Decompose complex operations into simpler ones for easier optimization and code generation.
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// Tiling (lib/gc/Transforms/GPU/Tiling)
+//===----------------------------------------------------------------------===//
 
 def TileContraction : Pass<"tile-contract", "func::FuncOp"> {
   let summary = "Tile contraction operations.";
@@ -85,122 +116,6 @@ def GuardEmptyTiles : Pass<"guard-empty-tiles", "func::FuncOp"> {
                            "tensor::TensorDialect"];
 }
 
-def Decomposition : Pass<"decomposition", "func::FuncOp"> {
-  let summary = "Decompose complex operations.";
-  let description = [{
-    Decompose complex operations into simpler ones for easier optimization and code generation.
-  }];
-}
-
-def SetGpuFastMath : Pass<"set-gpu-fast-math"> {
-  let summary = "Set fastmath attribute on math.exp ops in GPU modules.";
-  let description = [{
-    Walks GPU modules and sets the fastmath=fast attribute on all math.exp
-    operations.
-  }];
-}
-
-def SetAttentionLayouts : Pass<"set-attention-layouts"> {
-  let summary = "Set XeGPU layouts on attention-pattern dpas and store ops.";
-  let description = [{
-    Walks the module to find scf.for loops containing
-    at least two xegpu.dpas ops, and sets layout attributes on those dpas ops
-    and on any downstream xegpu.store_nd ops.
-  }];
-}
-
-def SetAttentionPrefetch : Pass<"set-attention-prefetch"> {
-  let summary = "Set XeGPU prefetches on attention-pattern dpas and store ops.";
-  let description = [{
-    Walks the module to find scf.for loops containing
-    at least two xegpu.dpas ops, and sets prefetch attributes on those dpas ops
-    and on any downstream xegpu.store_nd ops.
-  }];
-}
-
-def HoistAttentionVLoad : Pass<"hoist-attention-v-load"> {
-  let summary = "Hoist V-load to the beginning of flash-attention loop.";
-  let description = [{
-    Experimental pass that matches flash-attention patterns at the XeGPU level
-    and moves the V-load (xegpu.load_nd before the second xegpu.dpas) to right
-    after the K-load at the beginning of the scf.for loop.
-  }];
-}
-
-def Vectorize : Pass<"vectorize", "func::FuncOp"> {
-  let summary = "Vectorize structured operations.";
-  let description = [{
-    Vectorize structured operations that have vectorization support and apply
-    vector transformation patterns.
-  }];
-  let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
-                           "tensor::TensorDialect", "ub::UBDialect",
-                           "vector::VectorDialect"];
-}
-
-def DropUnitDims : Pass<"drop-unit-dims", "func::FuncOp"> {
-  let summary = "Drop unit dims.";
-  let description = [{
-    Drop unit dims to allow some operations, like vector transfers, be properly lowered to XeGPU.
-  }];
-  let dependentDialects = ["memref::MemRefDialect", "vector::VectorDialect"];
-}
-
-def RemoveAllocs : Pass<"remove-allocs", "func::FuncOp"> {
-  let summary = "Remove unnecessry allocs.";
-  let description = [{
-    Remove unnecessry memref.alloc operations.
-  }];
-  let dependentDialects = ["gpu::GPUDialect", "memref::MemRefDialect",
-                           "scf::SCFDialect"];
-}
-
-def TensorReshapeToLinalg : Pass<"tensor-reshape-to-linalg", "func::FuncOp"> {
-  let summary = "Convert tensor.expand_shape/collapse_shape to linalg ops, if possible.";
-  let description = [{
-    Replaces tensor.expand_shape and tensor.collapse_shape with linalg.pack
-    and linalg.unpack or linalg.broadcast, if possible.
-  }];
-}
-
-def TensorConcatToLinalg : Pass<"tensor-concat-to-linalg", "func::FuncOp"> {
-  let summary = "Convert tensor.concat to linalg operations.";
-  let description = [{
-    Eliminate tensor.concat by routing producers into output subviews
-    or convert to linalg.copy.
-  }];
-}
-
-def SetLayouts : Pass<"set-layouts"> {
-  let summary = "Set XeGPU layouts.";
-  let description = [{
-    Sets layout attributes on anchor xegpu.* ops.
-  }];
-}
-
-def HoistForLoopTransferRead : Pass<"hoist-for-loop-transfer-read", "func::FuncOp"> {
-  let summary = "Hoist transfer read/write operations out of for loops.";
-  let description = [{
-    Hoist transfer read/write operations out of for loops to improve memory access patterns.
-  }];
-}
-
-def GpuKernelOutline : Pass<"gpu-kernel-outline", "ModuleOp"> {
-  let summary = "Outline GPU kernels.";
-  let description = [{
-    Convert scf.forall operations into GPU kernels and attach the xevm target
-    to the outlined kernel modules. The target chip is taken from the device
-    attributes, see the GpuDeviceProps pass.
-  }];
-  let dependentDialects = ["scf::SCFDialect", "gpu::GPUDialect", "xevm::XeVMDialect"];
-  let options = [
-    Option<"cmdOptions", "cmd-options", "std::string",
-           /*default=*/[{""}],
-           "Command line options to pass to the downstream compiler. These are "
-           "stored as the flags of the xevm target.">
-    ];
-}
-
 def SetKernelDepends : Pass<"set-kernel-depends", "func::FuncOp"> {
   let summary = "Set dependencies between GPU kernels.";
   let description = [{
@@ -209,57 +124,16 @@ def SetKernelDepends : Pass<"set-kernel-depends", "func::FuncOp"> {
   let dependentDialects = ["scf::SCFDialect"];
 }
 
-def MemrefCopyToGpu : Pass<"memref-copy-to-gpu", "ModuleOp"> {
-  let summary = "Convert memref.copy to gpu.memcpy.";
-  let dependentDialects = ["scf::SCFDialect", "gpu::GPUDialect",
-                           "memref::MemRefDialect", "arith::ArithDialect"];
-}
+//===----------------------------------------------------------------------===//
+// Padding (lib/gc/Transforms/GPU/Padding)
+//===----------------------------------------------------------------------===//
 
-def GpuToGcGpu : Pass<"gpu-to-gc-gpu", "ModuleOp"> {
-  let summary = "Convert the GPU operations to GpuRuntime calls.";
+def ApplyPaddingLevel : Pass<"apply-padding-level", "func::FuncOp"> {
+  let summary = "Pad operations to align iteration domains to tile sizes.";
   let description = [{
-    Convert the GPU alloc, dealloc, memcpy and launch operations to GpuRuntime calls.
-    It changes the function name to `main` and adds additional function arguments for
-    the GpuRuntime*, the external dependencies (Event* and uint32_t) and, if any
-    events are returned, an Event** array. The runtime and the dependencies are
-    passed into the function by the caller and the events, that were not consumed by
-    GpuRuntime::wait(), are returned back to the caller via the array. The new
-    function `eventNum()`, added by the Pass, returns the number of unconsumed events.
-    If it's > 0, the last argument of the main function points to an array of
-    `eventNum()` Event* elements, where the function stores the events.
-  }];
-  let options = [
-    Option<"wait", "wait", "bool",
-           /*default=*/"true",
-           "Wait for all the events at the end of the main function instead of "
-           "returning them to the caller.">
-    ];
-}
-
-def PeeledForToIf : Pass<"peeled-for-to-if", "func::FuncOp"> {
-  let summary = "Convert at-most-one-iteration peeled scf.for loops to scf.if.";
-  let description = [{
-    After loop peeling, the remainder loop has at most one iteration (trip count
-    is 0 or 1). This pass detects such loops by matching the affine.apply
-    pattern produced by peeling (lb = ub - (ub - orig_lb) % step) and converts
-    them to scf.if, eliminating loop control-flow overhead on GPU.
-  }];
-}
-
-def FoldPadRoundtrip : Pass<"fold-pad-roundtrip", "func::FuncOp"> {
-  let summary = "Fold pad(extract_slice(src)) → src and pad(empty) → empty.";
-  let description = [{
-    Folds two patterns that arise after padding and hoisting:
-
-    Pattern 1 — roundtrip elimination:
-      %val    = tensor.extract_slice %src [0,...][d,...][1,...]
-      %padded = tensor.pad %val low[0,...] high[S-d,...] → tensor<Sx...>
-    Folded to %src  (valid when padded positions are not observed).
-
-    Pattern 2 — padding of uninitialized tensor:
-      %empty  = tensor.empty(%d) : tensor<?x...>
-      %padded = tensor.pad %empty ... → tensor<Sx...>
-    Folded to tensor.empty() : tensor<Sx...>.
+    Pads operations implementing TensorMaskingOpInterface so that their
+    iteration dimensions become multiples of the tile sizes specified in
+    gc.tiling.wg_tile_sizes.
   }];
 }
 
@@ -280,14 +154,26 @@ def HoistStaticForInit : Pass<"hoist-static-for-init", "func::FuncOp"> {
   }];
 }
 
-def ApplyPaddingLevel : Pass<"apply-padding-level", "func::FuncOp"> {
-  let summary = "Pad operations to align iteration domains to tile sizes.";
+def FoldPadRoundtrip : Pass<"fold-pad-roundtrip", "func::FuncOp"> {
+  let summary = "Fold pad(extract_slice(src)) → src and pad(empty) → empty.";
   let description = [{
-    Pads operations implementing TensorMaskingOpInterface so that their
-    iteration dimensions become multiples of the tile sizes specified in
-    gc.tiling.wg_tile_sizes.
+    Folds two patterns that arise after padding and hoisting:
+
+    Pattern 1 — roundtrip elimination:
+      %val    = tensor.extract_slice %src [0,...][d,...][1,...]
+      %padded = tensor.pad %val low[0,...] high[S-d,...] → tensor<Sx...>
+    Folded to %src  (valid when padded positions are not observed).
+
+    Pattern 2 — padding of uninitialized tensor:
+      %empty  = tensor.empty(%d) : tensor<?x...>
+      %padded = tensor.pad %empty ... → tensor<Sx...>
+    Folded to tensor.empty() : tensor<Sx...>.
   }];
 }
+
+//===----------------------------------------------------------------------===//
+// Vectorization (lib/gc/Transforms/GPU/Vectorization)
+//===----------------------------------------------------------------------===//
 
 def SimplifyIndexingMaps : Pass<"simplify-indexing-maps", "func::FuncOp"> {
   let summary = "Turn grouped (floordiv) indexing maps into projected permutations.";
@@ -301,6 +187,55 @@ def SimplifyIndexingMaps : Pass<"simplify-indexing-maps", "func::FuncOp"> {
     reads through the resulting tensor reshapes into vector shape casts.
   }];
   let dependentDialects = ["linalg::LinalgDialect", "tensor::TensorDialect"];
+}
+
+def Vectorize : Pass<"vectorize", "func::FuncOp"> {
+  let summary = "Vectorize structured operations.";
+  let description = [{
+    Vectorize structured operations that have vectorization support and apply
+    vector transformation patterns.
+  }];
+  let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
+                           "tensor::TensorDialect", "ub::UBDialect",
+                           "vector::VectorDialect"];
+}
+
+def HoistForLoopTransferRead : Pass<"hoist-for-loop-transfer-read", "func::FuncOp"> {
+  let summary = "Hoist transfer read/write operations out of for loops.";
+  let description = [{
+    Hoist transfer read/write operations out of for loops to improve memory access patterns.
+  }];
+}
+
+def PeeledForToIf : Pass<"peeled-for-to-if", "func::FuncOp"> {
+  let summary = "Convert at-most-one-iteration peeled scf.for loops to scf.if.";
+  let description = [{
+    After loop peeling, the remainder loop has at most one iteration (trip count
+    is 0 or 1). This pass detects such loops by matching the affine.apply
+    pattern produced by peeling (lb = ub - (ub - orig_lb) % step) and converts
+    them to scf.if, eliminating loop control-flow overhead on GPU.
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// Bufferization (lib/gc/Transforms/GPU/Bufferization)
+//===----------------------------------------------------------------------===//
+
+def RemoveAllocs : Pass<"remove-allocs", "func::FuncOp"> {
+  let summary = "Remove unnecessry allocs.";
+  let description = [{
+    Remove unnecessry memref.alloc operations.
+  }];
+  let dependentDialects = ["gpu::GPUDialect", "memref::MemRefDialect",
+                           "scf::SCFDialect"];
+}
+
+def DropUnitDims : Pass<"drop-unit-dims", "func::FuncOp"> {
+  let summary = "Drop unit dims.";
+  let description = [{
+    Drop unit dims to allow some operations, like vector transfers, be properly lowered to XeGPU.
+  }];
+  let dependentDialects = ["memref::MemRefDialect", "vector::VectorDialect"];
 }
 
 def NormalizeMemrefLayouts : Pass<"normalize-memref-layouts", "func::FuncOp"> {
@@ -328,6 +263,103 @@ def NormalizeMemrefLayouts : Pass<"normalize-memref-layouts", "func::FuncOp"> {
     outside `vector.mask` regions to preserve their single-operation structure.
   }];
   let dependentDialects = ["memref::MemRefDialect", "vector::VectorDialect"];
+}
+
+//===----------------------------------------------------------------------===//
+// XeGPU (lib/gc/Transforms/GPU/XeGPU)
+//===----------------------------------------------------------------------===//
+
+def GpuKernelOutline : Pass<"gpu-kernel-outline", "ModuleOp"> {
+  let summary = "Outline GPU kernels.";
+  let description = [{
+    Convert scf.forall operations into GPU kernels and attach the xevm target
+    to the outlined kernel modules. The target chip is taken from the device
+    attributes, see the GpuDeviceProps pass.
+  }];
+  let dependentDialects = ["scf::SCFDialect", "gpu::GPUDialect", "xevm::XeVMDialect"];
+  let options = [
+    Option<"cmdOptions", "cmd-options", "std::string",
+           /*default=*/[{""}],
+           "Command line options to pass to the downstream compiler. These are "
+           "stored as the flags of the xevm target.">
+    ];
+}
+
+def SetGpuFastMath : Pass<"set-gpu-fast-math"> {
+  let summary = "Set fastmath attribute on math.exp ops in GPU modules.";
+  let description = [{
+    Walks GPU modules and sets the fastmath=fast attribute on all math.exp
+    operations.
+  }];
+}
+
+def SetLayouts : Pass<"set-layouts"> {
+  let summary = "Set XeGPU layouts.";
+  let description = [{
+    Sets layout attributes on anchor xegpu.* ops.
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// XeGPU attention optimizations (lib/gc/Transforms/GPU/XeGPU/Attention)
+//===----------------------------------------------------------------------===//
+
+def HoistAttentionVLoad : Pass<"hoist-attention-v-load"> {
+  let summary = "Hoist V-load to the beginning of flash-attention loop.";
+  let description = [{
+    Experimental pass that matches flash-attention patterns at the XeGPU level
+    and moves the V-load (xegpu.load_nd before the second xegpu.dpas) to right
+    after the K-load at the beginning of the scf.for loop.
+  }];
+}
+
+def SetAttentionPrefetch : Pass<"set-attention-prefetch"> {
+  let summary = "Set XeGPU prefetches on attention-pattern dpas and store ops.";
+  let description = [{
+    Walks the module to find scf.for loops containing
+    at least two xegpu.dpas ops, and sets prefetch attributes on those dpas ops
+    and on any downstream xegpu.store_nd ops.
+  }];
+}
+
+def SetAttentionLayouts : Pass<"set-attention-layouts"> {
+  let summary = "Set XeGPU layouts on attention-pattern dpas and store ops.";
+  let description = [{
+    Walks the module to find scf.for loops containing
+    at least two xegpu.dpas ops, and sets layout attributes on those dpas ops
+    and on any downstream xegpu.store_nd ops.
+  }];
+}
+
+//===----------------------------------------------------------------------===//
+// Host (lib/gc/Transforms/GPU/Host)
+//===----------------------------------------------------------------------===//
+
+def MemrefCopyToGpu : Pass<"memref-copy-to-gpu", "ModuleOp"> {
+  let summary = "Convert memref.copy to gpu.memcpy.";
+  let dependentDialects = ["scf::SCFDialect", "gpu::GPUDialect",
+                           "memref::MemRefDialect", "arith::ArithDialect"];
+}
+
+def GpuToGcGpu : Pass<"gpu-to-gc-gpu", "ModuleOp"> {
+  let summary = "Convert the GPU operations to GpuRuntime calls.";
+  let description = [{
+    Convert the GPU alloc, dealloc, memcpy and launch operations to GpuRuntime calls.
+    It changes the function name to `main` and adds additional function arguments for
+    the GpuRuntime*, the external dependencies (Event* and uint32_t) and, if any
+    events are returned, an Event** array. The runtime and the dependencies are
+    passed into the function by the caller and the events, that were not consumed by
+    GpuRuntime::wait(), are returned back to the caller via the array. The new
+    function `eventNum()`, added by the Pass, returns the number of unconsumed events.
+    If it's > 0, the last argument of the main function points to an array of
+    `eventNum()` Event* elements, where the function stores the events.
+  }];
+  let options = [
+    Option<"wait", "wait", "bool",
+           /*default=*/"true",
+           "Wait for all the events at the end of the main function instead of "
+           "returning them to the caller.">
+    ];
 }
 
 #endif // GC_DIALECT_GC_PASSES
