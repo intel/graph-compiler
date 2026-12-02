@@ -360,12 +360,14 @@ struct FoldAllocCopyIntoDirectWrite final : OpRewritePattern<memref::CopyOp> {
   }
 };
 
-// Fold alloc → transfer_write → reshape → transfer_read into shape_cast:
+// Fold alloc → transfer_write → optional reshape → transfer_read into
+// shape_cast:
 //   %alloc = memref.alloc()
 //   vector.transfer_write %v, %alloc[0,0,...]
 //   %rs = memref.expand_shape / collapse_shape %alloc
 //   %r  = vector.transfer_read %rs[0,0,...]
-// → %r = vector.shape_cast %v  (+ erase alloc, write, reshape)
+// → %r = vector.shape_cast %v  (+ erase alloc, write, reshape once all reads
+//                               are forwarded)
 struct FoldAllocWriteReshapeRead
     : public OpRewritePattern<vector::TransferReadOp> {
   using OpRewritePattern::OpRewritePattern;
@@ -376,39 +378,105 @@ struct FoldAllocWriteReshapeRead
       auto cst = getConstantIntValue(v);
       return cst && *cst == 0;
     };
-    if (!llvm::all_of(read.getIndices(), isZero)) return failure();
-
-    auto *reshape = read.getBase().getDefiningOp();
-    if (!isa_and_present<memref::ExpandShapeOp, memref::CollapseShapeOp>(
-            reshape))
+    // A shape cast cannot reproduce masking, padding, or permuted reads.
+    bool readAtOrigin = llvm::all_of(read.getIndices(), isZero);
+    bool readUnmaskedAndInBounds =
+        !read.getMask() && llvm::all_of(read.getInBoundsValues(),
+                                        [](bool bound) { return bound; });
+    bool readHasMinorIdentityMap = read.getPermutationMap().isMinorIdentity();
+    if (!readAtOrigin || !readUnmaskedAndInBounds || !readHasMinorIdentityMap)
       return failure();
 
-    auto reshapeInput = cast<ViewLikeOpInterface>(reshape).getViewSource();
-    auto alloc = reshapeInput.getDefiningOp<memref::AllocOp>();
-    if (!alloc) return failure();
+    auto *reshape = read.getBase().getDefiningOp();
+    Value allocValue = read.getBase();
+    if (isa_and_present<memref::ExpandShapeOp, memref::CollapseShapeOp>(
+            reshape)) {
+      allocValue = cast<ViewLikeOpInterface>(reshape).getViewSource();
+    } else {
+      reshape = nullptr;
+    }
 
-    // Find the single transfer_write into alloc.
-    vector::TransferWriteOp write;
+    auto alloc = allocValue.getDefiningOp<memref::AllocOp>();
+    if (!alloc) return failure();
+    bool allocHasStaticIdentityLayout =
+        alloc.getType().hasStaticShape() &&
+        alloc.getType().getLayout().isIdentity();
+    if (!allocHasStaticIdentityLayout) return failure();
+
+    // The alloc may be reused by several write/read pairs. Apart from writes,
+    // it may only be read, directly or through a reshape.
+    SmallVector<Operation *> writes;
     for (auto &use : alloc.getResult().getUses()) {
-      if (auto w = dyn_cast<vector::TransferWriteOp>(use.getOwner())) {
-        if (write || !llvm::all_of(w.getIndices(), isZero)) return failure();
-        write = w;
-      } else if (!isa<memref::DeallocOp, memref::ExpandShapeOp,
-                      memref::CollapseShapeOp>(use.getOwner())) {
-        return failure(); // unexpected use
+      Operation *user = use.getOwner();
+      if (auto w = dyn_cast<vector::TransferWriteOp>(user)) {
+        if (!llvm::all_of(w.getIndices(), isZero)) return failure();
+        writes.push_back(w);
+      } else {
+        bool isReshapeForReads =
+            isa<memref::ExpandShapeOp, memref::CollapseShapeOp>(user) &&
+            llvm::all_of(user->getUsers(),
+                         llvm::IsaPred<vector::TransferReadOp>);
+        bool isExpectedUse =
+            isReshapeForReads ||
+            isa<vector::TransferReadOp, memref::DeallocOp>(user);
+        if (!isExpectedUse) return failure();
       }
     }
+    // Find the last 'unconditional' (within the same block) write before the
+    // 'read', i.e. the last write that dominates the read, ignoring any writes
+    // in other blocks.
+    Operation *lastWriter = nullptr;
+    for (Operation *w : writes) {
+      Operation *ancestor = read->getBlock()->findAncestorOpInBlock(*w);
+      if (ancestor && ancestor->isBeforeInBlock(read) &&
+          (!lastWriter || lastWriter->isBeforeInBlock(ancestor)))
+        lastWriter = ancestor;
+    }
+    auto write = dyn_cast_or_null<vector::TransferWriteOp>(lastWriter);
     if (!write) return failure();
+    bool writeUnmaskedAndInBounds =
+        !write.getMask() && llvm::all_of(write.getInBoundsValues(),
+                                         [](bool bound) { return bound; });
+    bool writeHasIdentityMap = write.getPermutationMap().isIdentity();
+    if (!writeUnmaskedAndInBounds || !writeHasIdentityMap) return failure();
 
     auto srcType = cast<VectorType>(write.getVector().getType());
     auto dstType = cast<VectorType>(read.getResult().getType());
-    if (srcType.getNumElements() != dstType.getNumElements()) return failure();
+    auto readType = cast<MemRefType>(read.getBase().getType());
+    // Forward only a complete allocation with fixed-size vectors and a
+    // contiguous, statically shaped read view.
+    bool fixedSizeVectors = !srcType.isScalable() && !dstType.isScalable();
+    bool writesWholeAlloc = srcType.getShape() == alloc.getType().getShape();
+    bool readHasStaticIdentityLayout =
+        readType.hasStaticShape() && readType.getLayout().isIdentity();
+    if (!fixedSizeVectors || !writesWholeAlloc || !readHasStaticIdentityLayout)
+      return failure();
+
+    // The read must cover the same elements, possibly omitting leading unit
+    // dimensions. Check the rank before slicing the read view's shape.
+    if (dstType.getRank() > readType.getRank()) return failure();
+    bool preservesElementCount =
+        srcType.getNumElements() == dstType.getNumElements();
+    bool matchesTrailingShape =
+        readType.getShape().take_back(dstType.getRank()) == dstType.getShape();
+    bool dropsOnlyLeadingUnitDims =
+        llvm::all_of(readType.getShape().drop_back(dstType.getRank()),
+                     [](int64_t dim) { return dim == 1; });
+    if (!preservesElementCount || !matchesTrailingShape ||
+        !dropsOnlyLeadingUnitDims)
+      return failure();
 
     rw.replaceOpWithNewOp<vector::ShapeCastOp>(read, dstType,
                                                write.getVector());
-    if (reshape->use_empty()) rw.eraseOp(reshape);
-    if (write->use_empty()) rw.eraseOp(write);
-    if (alloc->use_empty()) rw.eraseOp(alloc);
+    if (reshape && reshape->use_empty()) rw.eraseOp(reshape);
+    // Once the last read is forwarded, the alloc is only written: erase it.
+    bool allocIsWriteOnly =
+        llvm::all_of(alloc->getUsers(),
+                     llvm::IsaPred<vector::TransferWriteOp, memref::DeallocOp>);
+    if (!allocIsWriteOnly) return success();
+    SmallVector<Operation *> users(alloc->getUsers());
+    for (Operation *user : users) rw.eraseOp(user);
+    rw.eraseOp(alloc);
     return success();
   }
 };

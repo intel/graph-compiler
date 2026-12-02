@@ -3,11 +3,11 @@ gc_add_mlir_library(
   PARTIAL_SOURCES_INTENDED
   Pipeline.cpp
   SPIRVPipeline.cpp
-  GpuToGcGpu.cpp
-  MemrefCopyToGpuMemcpy.cpp
+  Host/GpuToGcGpu.cpp
+  Host/MemrefCopyToGpuMemcpy.cpp
   SourcePipeline.cpp
-  Decomposition.cpp
-  TensorConcatToLinalg.cpp
+  Preprocess/Decomposition.cpp
+  Preprocess/TensorConcatToLinalg.cpp
   DEPENDS
   GraphCompilerPassIncGen
   MLIRLinalgxOpsIncGen
@@ -30,32 +30,32 @@ get_property(GC_DIALECT_LIBS GLOBAL PROPERTY GC_DIALECT_LIBS)
 gc_add_mlir_library(
   GcGpuPasses
   PARTIAL_SOURCES_INTENDED
-  tiling/TileContraction.cpp
-  tiling/TileAttention.cpp
-  tiling/TileGroupedMatmul.cpp
-  tiling/TileParallel.cpp
-  GuardEmptyTiles.cpp
-  ApplyPaddingLevel.cpp
-  TensorMaskingOpInterface.cpp
-  DropUnitDims.cpp
-  GpuDeviceProps.cpp
-  GpuKernelOutline.cpp
-  TensorReshapeToLinalg.cpp
-  Vectorize.cpp
-  RemoveAllocs.cpp
-  SetKernelDepends.cpp
-  HoistForLoopTransferRead.cpp
-  FoldPadRoundtrip.cpp
-  SimplifyIndexingMaps.cpp
-  HoistStaticForInit.cpp
-  PeeledForToIf.cpp
-  NormalizeMemrefLayouts.cpp
-  AttentionOptimizations/Utils.cpp
-  AttentionOptimizations/SetAttentionLayouts.cpp
-  AttentionOptimizations/SetAttentionPrefetch.cpp
-  AttentionOptimizations/HoistAttentionVLoad.cpp
-  SetLayouts.cpp
-  SetGpuFastMath.cpp
+  Preprocess/GpuDeviceProps.cpp
+  Preprocess/TensorReshapeToLinalg.cpp
+  Tiling/TileContraction.cpp
+  Tiling/TileGroupedMatmul.cpp
+  Tiling/TileAttention.cpp
+  Tiling/TileParallel.cpp
+  Tiling/GuardEmptyTiles.cpp
+  Tiling/SetKernelDepends.cpp
+  Padding/ApplyPaddingLevel.cpp
+  Padding/TensorMaskingOpInterface.cpp
+  Padding/HoistStaticForInit.cpp
+  Padding/FoldPadRoundtrip.cpp
+  Vectorization/SimplifyIndexingMaps.cpp
+  Vectorization/Vectorize.cpp
+  Vectorization/HoistForLoopTransferRead.cpp
+  Vectorization/PeeledForToIf.cpp
+  Bufferization/RemoveAllocs.cpp
+  Bufferization/DropUnitDims.cpp
+  Bufferization/NormalizeMemrefLayouts.cpp
+  XeGPU/GpuKernelOutline.cpp
+  XeGPU/SetGpuFastMath.cpp
+  XeGPU/SetLayouts.cpp
+  XeGPU/Attention/AttentionUtils.cpp
+  XeGPU/Attention/HoistAttentionVLoad.cpp
+  XeGPU/Attention/SetAttentionPrefetch.cpp
+  XeGPU/Attention/SetAttentionLayouts.cpp
   DEPENDS
   GraphCompilerPassIncGen
   GcTensorMaskingOpInterfaceIncGen
