@@ -203,7 +203,7 @@ OclRuntime::Event *OclRuntime::memcpy(const Memory *src, Memory *dst,
                                       size_t size, Event *const *deps,
                                       uint32_t nDeps) {
   if (!nDeps) deps = nullptr;
-  std::lock_guard<std::mutex> lock(impl->mutex);
+  std::unique_lock<std::mutex> lock(impl->mutex);
   auto source = const_cast<Memory *>(src);
   bool srcBuffer = impl->buffers.count(source);
   bool dstBuffer = impl->buffers.count(dst);
@@ -220,8 +220,10 @@ OclRuntime::Event *OclRuntime::memcpy(const Memory *src, Memory *dst,
     check(clEnqueueReadBuffer(impl->queue, source, CL_FALSE, 0, size, dst,
                               nDeps, deps, &event));
   else {
+    lock.unlock();
     if (nDeps) check(clWaitForEvents(nDeps, deps));
     std::memcpy(dst, src, size);
+    lock.lock();
     check(clEnqueueMarkerWithWaitList(impl->queue, 0, nullptr, &event));
   }
   return event;

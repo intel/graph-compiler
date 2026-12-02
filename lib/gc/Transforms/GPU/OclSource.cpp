@@ -509,7 +509,7 @@ private:
         auto type = unsignedTypeName(op.getOperand(0).getType());
         expression = "(((" + type + ")" + operands[0] +
                      (name == "arith.divui" ? "/(" : "%(") + type + ")" +
-                     operands[1] + ")";
+                     operands[1] + "))";
       } else if (name == "arith.andi") binary("&");
       else if (name == "arith.ori") binary("|");
       else if (name == "arith.xori") binary("^");
