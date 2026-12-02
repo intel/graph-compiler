@@ -1,11 +1,8 @@
 gc_add_mlir_library(
   GcGpuCommonPasses
   PARTIAL_SOURCES_INTENDED
-  Pipeline.cpp
-  SPIRVPipeline.cpp
   Host/GpuToGcGpu.cpp
   Host/MemrefCopyToGpuMemcpy.cpp
-  SourcePipeline.cpp
   Preprocess/Decomposition.cpp
   Preprocess/TensorConcatToLinalg.cpp
   DEPENDS
@@ -13,10 +10,25 @@ gc_add_mlir_library(
   MLIRLinalgxOpsIncGen
   LINK_LIBS
   PUBLIC
+  GcIR
   GcInterface)
 
-if(GC_ENABLE_OCL)
-  target_sources(obj.GcGpuCommonPasses PRIVATE OclSource.cpp)
+gc_add_mlir_library(
+  GcGpuPipeline
+  PARTIAL_SOURCES_INTENDED
+  Pipeline.cpp
+  DEPENDS
+  GraphCompilerPassIncGen
+  LINK_LIBS
+  PUBLIC
+  GcGpuCommonPasses
+  GcInterface)
+target_compile_definitions(obj.GcGpuPipeline
+                           PRIVATE GC_ENABLE_SPIRV=$<BOOL:${GC_ENABLE_SPIRV}>)
+
+if(GC_ENABLE_SPIRV OR GC_ENABLE_OCL)
+  add_subdirectory(Portable)
+  target_link_libraries(GcGpuPipeline PUBLIC GcGpuPortablePasses)
 endif()
 
 if(NOT GC_ENABLE_IGC)
@@ -25,8 +37,6 @@ endif()
 
 add_dependencies(obj.GcGpuCommonPasses GcTensorMaskingOpInterfaceIncGen)
 
-get_property(GC_PASS_LIBS GLOBAL PROPERTY GC_PASS_LIBS)
-get_property(GC_DIALECT_LIBS GLOBAL PROPERTY GC_DIALECT_LIBS)
 gc_add_mlir_library(
   GcGpuPasses
   PARTIAL_SOURCES_INTENDED
@@ -49,6 +59,7 @@ gc_add_mlir_library(
   Bufferization/RemoveAllocs.cpp
   Bufferization/DropUnitDims.cpp
   Bufferization/NormalizeMemrefLayouts.cpp
+  XeGPU/Pipeline.cpp
   XeGPU/GpuKernelOutline.cpp
   XeGPU/SetGpuFastMath.cpp
   XeGPU/SetLayouts.cpp
@@ -64,3 +75,4 @@ gc_add_mlir_library(
   GcGpuCommonPasses
   GcIR
   GcInterface)
+target_link_libraries(GcGpuPipeline PUBLIC GcGpuPasses)

@@ -9,6 +9,7 @@
 #ifndef GC_PASSES_H
 #define GC_PASSES_H
 
+#include "gc/GpuBackend.h"
 #include <mlir/Pass/Pass.h>
 #include <mlir/Pass/PassOptions.h>
 
@@ -25,14 +26,14 @@ class OpPassManager;
 namespace gc {
 struct GpuDevicePropsOptions;
 struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
-#if GC_ENABLE_OCL
-  Option<bool> source{*this, "source",
-                      llvm::cl::desc("Generate OpenCL C kernels."),
-                      llvm::cl::init(false)};
-#endif
-  Option<bool> spirv{*this, "spirv",
-                     llvm::cl::desc("Generate generic SPIR-V kernels."),
-                     llvm::cl::init(false)};
+  Option<GpuBackend> backend{
+      *this, "backend", llvm::cl::desc("GPU code generation backend."),
+      llvm::cl::values(
+          clEnumValN(GpuBackend::Default, "default", "Default backend"),
+          clEnumValN(GpuBackend::XeGPU, "xegpu", "Intel XeGPU"),
+          clEnumValN(GpuBackend::SPIRV, "spirv", "Portable SPIR-V"),
+          clEnumValN(GpuBackend::OpenCL, "opencl", "OpenCL C")),
+      llvm::cl::init(GpuBackend::Default)};
   Option<bool> truncate{
       *this, "truncate-bin",
       llvm::cl::desc("Truncate large binary blobs in the dumps."),
@@ -59,13 +60,8 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
 
 DialectRegistry &getDialectRegistry();
 
-void populateGPUPipeline(mlir::OpPassManager &, const GPUPipelineOptions &);
-void populateSPIRVPipeline(mlir::OpPassManager &, const GPUPipelineOptions &);
-void populateOclSourcePipeline(mlir::OpPassManager &);
-#if GC_ENABLE_OCL
-void populateOclCompilationPipeline(mlir::OpPassManager &,
-                                    const GPUPipelineOptions &);
-#endif
+LogicalResult populateGPUPipeline(mlir::OpPassManager &,
+                                  const GPUPipelineOptions &);
 
 void registerGPUPipeline();
 

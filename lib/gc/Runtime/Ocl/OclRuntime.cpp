@@ -5,10 +5,8 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MemAlloc.h"
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -35,18 +33,27 @@ struct OclRuntime::Impl {
   cl_context context;
   cl_device_id device;
   DeviceInfo info;
-  std::mutex mutex;
-  std::unordered_set<cl_mem> buffers;
-  std::unordered_map<void *, std::pair<size_t, size_t>> hosts;
+  std::mutex allocationsMutex;
+  std::unordered_set<Memory *> allocations;
+
+  Memory *own(std::unique_ptr<Memory> memory) {
+    std::lock_guard<std::mutex> lock(allocationsMutex);
+    allocations.insert(memory.get());
+    return memory.release();
+  }
 
   ~Impl() {
     check(clFinish(queue));
-    for (auto buffer : buffers) check(clReleaseMemObject(buffer));
-    for (auto [ptr, allocation] : hosts)
-      llvm::deallocate_buffer(ptr, allocation.first, allocation.second);
+    for (auto *memory : allocations) delete memory;
     check(clReleaseCommandQueue(queue));
   }
 };
+
+OclMemory::~OclMemory() {
+  if (!owned) return;
+  if (buffer) check(clReleaseMemObject(buffer));
+  else llvm::deallocate_buffer(host, size, alignment);
+}
 
 OclRuntime::OclRuntime(std::unique_ptr<Impl> impl) : impl(std::move(impl)) {}
 OclRuntime::~OclRuntime() = default;
@@ -73,16 +80,6 @@ std::shared_ptr<OclRuntime> OclRuntime::create(cl_command_queue queue) {
 }
 
 const DeviceInfo &OclRuntime::getDeviceInfo() const { return impl->info; }
-
-OclRuntime::Memory *OclRuntime::importBuffer(cl_mem buffer) {
-  cl_context context;
-  check(clGetMemObjectInfo(buffer, CL_MEM_CONTEXT, sizeof(context), &context,
-                           nullptr));
-  if (context != impl->context) gcReportErr("OpenCL buffer context mismatch");
-  std::lock_guard<std::mutex> lock(impl->mutex);
-  if (impl->buffers.insert(buffer).second) check(clRetainMemObject(buffer));
-  return buffer;
-}
 
 OclRuntime::Kernel *OclRuntime::createKernel(const uint8_t *data, size_t size,
                                              const char *name, uint32_t nArgs,
@@ -150,9 +147,18 @@ OclRuntime::Event *OclRuntime::launch(Kernel *kernel, void **args,
   if (nArgs != kernel->types.size())
     gcReportErr("OpenCL argument count mismatch");
   std::lock_guard<std::mutex> lock(kernel->mutex);
-  for (uint32_t i = 0; i < nArgs; ++i)
-    check(
-        clSetKernelArg(kernel->kernel, i, argSize(kernel->types[i]), args[i]));
+  for (uint32_t i = 0; i < nArgs; ++i) {
+    auto type = kernel->types[i];
+    if (type == ArgType::PTR) {
+      auto *memory = *static_cast<Memory *const *>(args[i]);
+      if (memory && !memory->buffer)
+        gcReportErr("OpenCL kernel argument requires a device buffer");
+      cl_mem buffer = memory ? memory->buffer : nullptr;
+      check(clSetKernelArg(kernel->kernel, i, sizeof(buffer), &buffer));
+    } else {
+      check(clSetKernelArg(kernel->kernel, i, argSize(type), args[i]));
+    }
+  }
   size_t groups[] = {gridX, gridY, gridZ};
   size_t local[] = {blockX, blockY, blockZ};
   size_t global[] = {groups[0] * local[0], groups[1] * local[1],
@@ -167,13 +173,13 @@ OclRuntime::Event *OclRuntime::launch(Kernel *kernel, void **args,
 }
 
 OclRuntime::Memory *OclRuntime::allocDevice(size_t size, size_t) {
+  auto memory = std::make_unique<Memory>(cl_mem{});
   cl_int status;
-  auto buffer = clCreateBuffer(impl->context, CL_MEM_READ_WRITE,
-                               std::max<size_t>(size, 1), nullptr, &status);
+  memory->buffer = clCreateBuffer(impl->context, CL_MEM_READ_WRITE,
+                                  std::max<size_t>(size, 1), nullptr, &status);
   check(status);
-  std::lock_guard<std::mutex> lock(impl->mutex);
-  impl->buffers.insert(buffer);
-  return buffer;
+  memory->owned = true;
+  return impl->own(std::move(memory));
 }
 
 OclRuntime::Memory *OclRuntime::allocShared(size_t size, size_t alignment) {
@@ -181,52 +187,52 @@ OclRuntime::Memory *OclRuntime::allocShared(size_t size, size_t alignment) {
 }
 
 OclRuntime::Memory *OclRuntime::allocHost(size_t size, size_t alignment) {
-  size = std::max<size_t>(size, 1);
-  if (!alignment) alignment = alignof(std::max_align_t);
-  auto ptr = llvm::allocate_buffer(size, alignment);
-  std::lock_guard<std::mutex> lock(impl->mutex);
-  impl->hosts.emplace(ptr, std::make_pair(size, alignment));
-  return static_cast<Memory *>(ptr);
+  auto memory = std::make_unique<Memory>(static_cast<void *>(nullptr));
+  memory->size = std::max<size_t>(size, 1);
+  memory->alignment = alignment ? alignment : alignof(std::max_align_t);
+  memory->host = llvm::allocate_buffer(memory->size, memory->alignment);
+  memory->owned = true;
+  return impl->own(std::move(memory));
 }
 
 void OclRuntime::free(Memory *ptr) {
   if (!ptr) return;
-  std::lock_guard<std::mutex> lock(impl->mutex);
-  if (impl->buffers.erase(ptr)) check(clReleaseMemObject(ptr));
-  else if (auto it = impl->hosts.find(ptr); it != impl->hosts.end()) {
-    llvm::deallocate_buffer(ptr, it->second.first, it->second.second);
-    impl->hosts.erase(it);
-  } else gcReportErr("Unknown OpenCL allocation");
+  {
+    std::lock_guard<std::mutex> lock(impl->allocationsMutex);
+    if (!impl->allocations.erase(ptr)) gcReportErr("Unknown OpenCL allocation");
+  }
+  delete ptr;
 }
 
 OclRuntime::Event *OclRuntime::memcpy(const Memory *src, Memory *dst,
                                       size_t size, Event *const *deps,
                                       uint32_t nDeps) {
   if (!nDeps) deps = nullptr;
-  std::unique_lock<std::mutex> lock(impl->mutex);
-  auto source = const_cast<Memory *>(src);
-  bool srcBuffer = impl->buffers.count(source);
-  bool dstBuffer = impl->buffers.count(dst);
   cl_event event;
   if (!size)
     check(clEnqueueMarkerWithWaitList(impl->queue, nDeps, deps, &event));
-  else if (srcBuffer && dstBuffer)
-    check(clEnqueueCopyBuffer(impl->queue, source, dst, 0, 0, size, nDeps, deps,
-                              &event));
-  else if (dstBuffer)
-    check(clEnqueueWriteBuffer(impl->queue, dst, CL_FALSE, 0, size, src, nDeps,
-                               deps, &event));
-  else if (srcBuffer)
-    check(clEnqueueReadBuffer(impl->queue, source, CL_FALSE, 0, size, dst,
+  else if (src->buffer && dst->buffer)
+    check(clEnqueueCopyBuffer(impl->queue, src->buffer, dst->buffer, 0, 0, size,
                               nDeps, deps, &event));
+  else if (dst->buffer)
+    check(clEnqueueWriteBuffer(impl->queue, dst->buffer, CL_FALSE, 0, size,
+                               src->host, nDeps, deps, &event));
+  else if (src->buffer)
+    check(clEnqueueReadBuffer(impl->queue, src->buffer, CL_FALSE, 0, size,
+                              dst->host, nDeps, deps, &event));
   else {
-    lock.unlock();
     if (nDeps) check(clWaitForEvents(nDeps, deps));
-    std::memcpy(dst, src, size);
-    lock.lock();
+    std::memcpy(dst->host, src->host, size);
     check(clEnqueueMarkerWithWaitList(impl->queue, 0, nullptr, &event));
   }
   return event;
+}
+
+OclRuntime::Event *OclRuntime::memcpyFromHost(const void *src, Memory *dst,
+                                              size_t size, Event *const *deps,
+                                              uint32_t nDeps) {
+  OclMemory source(const_cast<void *>(src));
+  return memcpy(&source, dst, size, deps, nDeps);
 }
 
 void OclRuntime::wait(Event *const *events, uint32_t nEvents) {

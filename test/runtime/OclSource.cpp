@@ -8,12 +8,14 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <iostream>
 #include <type_traits>
 #include <vector>
 
 using namespace mlir;
 using ::gc::gpu::GpuCompiler;
+using ::gc::gpu::OclMemory;
 using ::gc::gpu::OclRuntime;
 
 template <typename T>
@@ -46,7 +48,7 @@ static bool run(MLIRContext &ctx, cl_context context, cl_command_queue queue,
       }
     }
     ::gc::gpu::CompileOptions options;
-    options.source = true;
+    options.backend = ::gc::gpu::GpuBackend::OpenCL;
     options.wait = wait;
     auto program = GpuCompiler::get()
                        .compile<OclRuntime>(std::move(module), options)
@@ -54,6 +56,7 @@ static bool run(MLIRContext &ctx, cl_context context, cl_command_queue queue,
     if (!program || (wait && program->eventNum())) return false;
     ::gc::gpu::SmallBuilder<> builder;
     std::vector<cl_mem> args;
+    std::deque<OclMemory> memory;
     for (size_t i = 0; i < inputs.size(); ++i) {
       cl_int status;
       auto buffer = clCreateBuffer(
@@ -61,7 +64,7 @@ static bool run(MLIRContext &ctx, cl_context context, cl_command_queue queue,
           inputs[i].size() * sizeof(T), inputs[i].data(), &status);
       if (status != CL_SUCCESS) return false;
       args.push_back(buffer);
-      builder.storeMemref(runtime->importBuffer(buffer), shapes[i].size(),
+      builder.storeMemref(&memory.emplace_back(buffer), shapes[i].size(),
                           shapes[i].data(), strides[i].data());
     }
     cl_event ready = nullptr;
@@ -122,18 +125,18 @@ static bool runBinary(cl_context context, cl_device_id device,
   auto a = runtime->allocDevice(4 * sizeof(float), 0);
   auto b = runtime->allocShared(4 * sizeof(float), 0);
   float input[] = {-1, 0, 1, 2}, output[4]{};
+  OclMemory source(input);
+  OclMemory dest(output);
   auto host = runtime->allocHost(sizeof(input), 64);
-  if (reinterpret_cast<uintptr_t>(host) % 64) return false;
-  std::copy(std::begin(input), std::end(input),
-            reinterpret_cast<float *>(host));
-  auto upload = runtime->memcpy(host, a, sizeof(input), nullptr, 0);
+  if (reinterpret_cast<uintptr_t>(host->getHostPtr()) % 64) return false;
+  auto hostCopy = runtime->memcpy(&source, host, sizeof(input), nullptr, 0);
+  auto upload = runtime->memcpy(host, a, sizeof(input), &hostCopy, 1);
   auto copy = runtime->memcpy(a, b, sizeof(input), &upload, 1);
   void *args[] = {&b, &a};
   auto launch = runtime->launch(kernel, args, 2, 4, 1, 1, 1, 1, 1, &copy, 1);
-  auto read = runtime->memcpy(a, reinterpret_cast<OclRuntime::Memory *>(output),
-                              sizeof(output), &launch, 1);
-  cl_event events[] = {upload, copy, launch, read};
-  runtime->wait(events, 4);
+  auto read = runtime->memcpy(a, &dest, sizeof(output), &launch, 1);
+  cl_event events[] = {hostCopy, upload, copy, launch, read};
+  runtime->wait(events, 5);
   runtime->free(a);
   runtime->free(b);
   runtime->free(host);

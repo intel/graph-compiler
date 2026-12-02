@@ -557,10 +557,12 @@ private:
 
   StringAttr getBinary(gpu::LaunchFuncOp launch) const {
     auto kernelModName = launch.getKernelModuleName();
-    if (auto source = SymbolTable::lookupNearestSymbolFrom<gpu::GPUModuleOp>(
-            launch, kernelModName))
-      if (auto code = source->getAttrOfType<StringAttr>("gc.source"))
-        return code;
+    if constexpr (GC_ENABLE_OCL) {
+      if (auto source = SymbolTable::lookupNearestSymbolFrom<gpu::GPUModuleOp>(
+              launch, kernelModName))
+        if (auto code = source->getAttrOfType<StringAttr>("gc.source"))
+          return code;
+    }
     auto binaryOp = SymbolTable::lookupNearestSymbolFrom<gpu::BinaryOp>(
         launch, kernelModName);
     if (!binaryOp) {
@@ -641,9 +643,21 @@ struct ConvertMemcpy final : ConvertCall {
     auto size =
         helper.toInt(rewriter, loc, call.getOperand(2), helper.sizeType);
     if (!size) return call.emitOpError() << "the size must be an integer";
+    auto symbol = RtSym::gcGpuMemcpyName;
+    if constexpr (GC_ENABLE_OCL) {
+      // Module globals live in host memory outside the GPU runtime.
+      auto base = src;
+      while (auto gep = base.getDefiningOp<LLVM::GEPOp>()) base = gep.getBase();
+      if (auto address = base.getDefiningOp<LLVM::AddressOfOp>()) {
+        SymbolTableCollection symbols;
+        if (auto global = address.getGlobal(symbols);
+            global && global.getAddrSpace() == 0)
+          symbol = RtSym::gcGpuMemcpyFromHostName;
+      }
+    }
     // The event dependencies are merged into the external ones, if any, after
     // all the operations are converted.
-    funcCall(rewriter, RtSym::gcGpuMemcpyName, helper.ptrType, loc,
+    funcCall(rewriter, symbol, helper.ptrType, loc,
              {helper.runtime, src, dst, size, helper.deps, helper.nDeps});
     rewriter.eraseOp(call);
     return success();
@@ -735,7 +749,9 @@ private:
                         .getValue();
         events.emplace_back(Event{&op, op.getResult(0), name,
                                   helper.kernelPtrArgs.lookup(&op)});
-      } else if (isCall(&op, RtSym::gcGpuMemcpyName)) {
+      } else if (isCall(&op, RtSym::gcGpuMemcpyName) ||
+                 (GC_ENABLE_OCL &&
+                  isCall(&op, RtSym::gcGpuMemcpyFromHostName))) {
         events.emplace_back(Event{
             &op, op.getResult(0), {}, {op.getOperand(1), op.getOperand(2)}});
       }
@@ -932,9 +948,11 @@ private:
     // The binaries are copied to the module globals by ConvertLaunch.
     for (auto binary : llvm::make_early_inc_range(mod.getOps<gpu::BinaryOp>()))
       if (binary.use_empty()) binary.erase();
-    for (auto source :
-         llvm::make_early_inc_range(mod.getOps<gpu::GPUModuleOp>()))
-      if (source->hasAttr("gc.source")) source.erase();
+    if constexpr (GC_ENABLE_OCL) {
+      for (auto source :
+           llvm::make_early_inc_range(mod.getOps<gpu::GPUModuleOp>()))
+        if (source->hasAttr("gc.source")) source.erase();
+    }
     return success();
   }
 

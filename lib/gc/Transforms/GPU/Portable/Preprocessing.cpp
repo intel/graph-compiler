@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "gc/Dialect/Linalgx/LinalgxOps.h"
+#include "gc/Transforms/GPU/Pipeline.h"
 #include "gc/Transforms/Passes.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/Transforms/Passes.h"
@@ -298,18 +299,18 @@ struct DecomposeSourceAttention
       return signalPassFailure();
     getOperation()->walk([&](linalgx::AttentionOp op) {
       op.emitError(
-          "Unsupported attention shape or precision in OpenCL source backend");
+          "Unsupported attention shape or precision in portable GPU backend");
       signalPassFailure();
     });
     getOperation()->walk([&](linalgx::GroupedMatmulOp op) {
-      op.emitError("Unsupported grouped matmul in OpenCL source backend");
+      op.emitError("Unsupported grouped matmul in portable GPU backend");
       signalPassFailure();
     });
   }
 };
 } // namespace
 
-void populateOclSourcePipeline(OpPassManager &pm) {
+void populatePortablePreprocessingPipeline(OpPassManager &pm) {
   pm.addPass(createCanonicalizerPass());
   pm.addPass(createCSEPass());
   pm.addPass(std::make_unique<DecomposeSourceAttention>());

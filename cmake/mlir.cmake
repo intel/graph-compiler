@@ -111,7 +111,6 @@ else()
       MLIRBufferizationAllExtensions
       MLIRBufferizationBufferizableOpInterfaceImpl
       MLIRBufferizationDialect
-      MLIRBufferizationPipelines
       MLIRBufferizationTransforms
       MLIRControlFlowBufferDeallocationOpInterfaceImpl
       MLIRControlFlowBufferizableOpInterfaceImpl
@@ -143,13 +142,7 @@ else()
       MLIRUBDialect
       MLIRVectorBufferizableOpInterfaceImpl
       MLIRVectorDialect
-      MLIRVectorTransforms
-      MLIRSPIRVDialect
-      MLIRSPIRVTransforms
-      MLIRSPIRVTarget)
-  if(GC_ENABLE_OCL)
-    list(APPEND MLIR_DIALECT_LIBS MLIRTensorTransforms)
-  endif()
+      MLIRVectorTransforms)
   if(GC_ENABLE_IGC)
     list(
       APPEND
@@ -175,13 +168,9 @@ else()
       MLIRMathToLLVM
       MLIRMemRefToLLVM
       MLIRSCFToGPU
-      MLIRSCFToControlFlow
-      MLIRReconcileUnrealizedCasts
       MLIRUBToLLVM
       MLIRVectorToLLVM
-      MLIRVectorToLLVMPass
-      MLIRGPUToSPIRV
-      MLIRMathToSPIRV)
+      MLIRVectorToLLVMPass)
   if(GC_ENABLE_IGC)
     list(APPEND MLIR_CONVERSION_LIBS MLIRVectorToXeGPU
          MLIRXeVMToLLVMIRTranslation)

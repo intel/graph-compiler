@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "gc/Transforms/GPU/Pipeline.h"
 #include "gc/Transforms/Passes.h"
 #include "gc/Utils/Transform.h"
 #include "mlir/Conversion/Passes.h"
@@ -820,9 +821,9 @@ struct ConvertOclSource
 };
 } // namespace
 
-void populateOclCompilationPipeline(OpPassManager &pm,
+void populateOpenCLPipeline(OpPassManager &pm,
                                     const GPUPipelineOptions &options) {
-  populateOclSourcePipeline(pm);
+  populatePortablePreprocessingPipeline(pm);
   pm.addPass(std::make_unique<ConvertOclSource>());
   pm.addNestedPass<func::FuncOp>(createGpuAsyncRegionPass());
   GpuToLLVMConversionPassOptions host;

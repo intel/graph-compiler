@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "gc/Transforms/GPU/Pipeline.h"
 #include "gc/Transforms/Passes.h"
 #include "gc/Utils/Transform.h"
 #include "mlir/Conversion/GPUToSPIRV/GPUToSPIRVPass.h"
@@ -8,10 +9,12 @@
 #include "mlir/Dialect/GPU/Transforms/Passes.h"
 #include "mlir/Dialect/Linalg/Passes.h"
 #include "mlir/Dialect/MemRef/Transforms/Passes.h"
+#include "mlir/Dialect/SPIRV/IR/SPIRVDialect.h"
 #include "mlir/Dialect/SPIRV/IR/SPIRVOps.h"
 #include "mlir/Dialect/SPIRV/IR/TargetAndABI.h"
 #include "mlir/Dialect/SPIRV/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
+#include "mlir/Target/SPIRV/Target.h"
 #include "mlir/Transforms/Passes.h"
 
 namespace mlir::gc {
@@ -64,9 +67,14 @@ struct PrepareSPIRV : PassWrapper<PrepareSPIRV, OperationPass<ModuleOp>> {
 };
 } // namespace
 
+void registerSPIRVDialects(DialectRegistry &registry) {
+  registry.insert<spirv::SPIRVDialect>();
+  spirv::registerSPIRVTargetInterfaceExternalModels(registry);
+}
+
 void populateSPIRVPipeline(OpPassManager &pm,
                            const GPUPipelineOptions &options) {
-  populateOclSourcePipeline(pm);
+  populatePortablePreprocessingPipeline(pm);
   bufferization::buildBufferDeallocationPipeline(pm);
   pm.addPass(createConvertLinalgToParallelLoopsPass());
   pm.addPass(createLowerAffinePass());

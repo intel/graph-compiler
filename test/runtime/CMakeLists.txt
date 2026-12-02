@@ -5,7 +5,9 @@ if(GC_ENABLE_OCL)
   set_tests_properties(gc-ocl-source PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
-add_executable(gc-spirv-test Spirv.cpp)
-target_link_libraries(gc-spirv-test PRIVATE GraphCompiler
-                                            MLIRSPIRVDeserialization)
-add_test(NAME gc-spirv COMMAND gc-spirv-test)
+if(GC_ENABLE_SPIRV)
+  add_executable(gc-spirv-test Spirv.cpp)
+  target_link_libraries(gc-spirv-test PRIVATE GraphCompiler
+                                              MLIRSPIRVDeserialization)
+  add_test(NAME gc-spirv COMMAND gc-spirv-test)
+endif()

@@ -36,6 +36,7 @@ option(GC_ENABLE_TEST "Build the tests" ON)
 option(GC_ENABLE_TOOLS "Build the tools" ON)
 option(GC_ENABLE_OPT "Build gc-opt" ${GC_ENABLE_TOOLS})
 option(GC_ENABLE_ZE "Build Level Zero GPU runtime" ${GC_ENABLE_IGC_DEFAULT})
+option(GC_ENABLE_SPIRV "Build the portable SPIR-V GPU backend" OFF)
 option(GC_ENABLE_OCL "Build OpenCL GPU runtime" OFF)
 cmake_dependent_option(GC_ENABLE_PYTHON_BINDINGS "Build Python bindings" ON
                        "GC_ENABLE_ZE" OFF)

@@ -16,14 +16,32 @@
 namespace gc::gpu {
 struct OclKernel;
 
-class OclRuntime final : public GpuRuntime<OclKernel, _cl_event, _cl_mem> {
+class OclMemory {
+public:
+  // Wrap caller-owned memory for a compiled program or copy.
+  explicit OclMemory(cl_mem buffer) : buffer(buffer) {}
+  explicit OclMemory(void *host) : host(host) {}
+  ~OclMemory();
+  OclMemory(const OclMemory &) = delete;
+  OclMemory &operator=(const OclMemory &) = delete;
+
+  void *getHostPtr() const { return host; }
+
+private:
+  friend class OclRuntime;
+  cl_mem buffer = nullptr;
+  void *host = nullptr;
+  size_t size = 0;
+  size_t alignment = 0;
+  bool owned = false;
+};
+
+class OclRuntime final : public GpuRuntime<OclKernel, _cl_event, OclMemory> {
 public:
   static std::shared_ptr<OclRuntime> create(cl_command_queue queue);
   ~OclRuntime() override;
 
   const DeviceInfo &getDeviceInfo() const override;
-  // Retains an external buffer for use in compiled programs.
-  Memory *importBuffer(cl_mem buffer);
   // Source objects start with "// OpenCL C\n". SPIR-V uses its magic word.
   Kernel *createKernel(const uint8_t *data, size_t size, const char *name,
                        uint32_t nArgs, ArgType *argTypes) override;
@@ -38,6 +56,8 @@ public:
   void free(Memory *ptr) override;
   Event *memcpy(const Memory *src, Memory *dst, size_t size, Event *const *deps,
                 uint32_t nDeps) override;
+  Event *memcpyFromHost(const void *src, Memory *dst, size_t size,
+                        Event *const *deps, uint32_t nDeps) override;
   void wait(Event *const *events, uint32_t nEvents) override;
 
 private:
