@@ -123,6 +123,9 @@ slices) forms. Each runs two compact shapes across balanced, uneven, and empty
 expert distributions, plus 256-expert, K=2048, N=512 shapes with
 balanced and empty/uneven groups. The larger cases allocate several hundred
 MB of packed weights and require additional memory for CPU references.
+Run the `high_memory` cases serially after the other tests finish. The CPU
+reference dequantizes one nonempty expert at a time, so temporary storage for
+dequantization does not grow with the number of experts.
 The split graph computes the up projection before the gate projection,
 with input tensor conversions before dequantization and branch-local fill
 constants, to exercise allocation reuse. The stacked graph exercises kernel

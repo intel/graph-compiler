@@ -175,6 +175,7 @@ def test_quantized_swiglu(run_e2e, layout, reduction, columns, counts):
 
 
 @pytest.mark.gpu
+@pytest.mark.high_memory
 @pytest.mark.parametrize("layout", ["split", "stacked"])
 @pytest.mark.parametrize(
     "counts",
@@ -257,3 +258,30 @@ def test_dequantize_group_boundaries():
     )
     with pytest.raises(ValueError):
         dequantize_weights(weights[..., :3], scales, zeros)
+
+
+@pytest.mark.parametrize("layout", ["split", "stacked"])
+def test_swiglu_reference_per_expert(monkeypatch, layout):
+    from e2e.reference import grouped_matmul
+
+    offsets = np.array([1, 1, 3], dtype=np.int32)
+    tokens = np.ones((3, 32), dtype=np.float16)
+    weights = np.arange(3, dtype=np.uint8)[:, None, None] * np.ones(
+        (3, 2, 32), dtype=np.uint8
+    )
+    scales = np.full((3, 2, 2), 0.125, dtype=np.float16)
+    zeros = np.zeros_like(scales, dtype=np.uint8)
+    active_experts = []
+
+    def dequantize_expert(weights, scales, zero_points):
+        assert weights.shape[0] == 1
+        active_experts.append(int(weights[0, 0, 0]))
+        return dequantize_weights(weights, scales, zero_points)
+
+    monkeypatch.setattr(grouped_matmul, "dequantize_weights", dequantize_expert)
+    projections = (scales, zeros, weights) * (2 if layout == "split" else 1)
+    actual = swiglu_reference(offsets, tokens, *projections)
+    assert active_experts == ([0, 2] * (len(projections) // 3))
+    gate = np.array([[0], [8], [8]], dtype=np.float16)
+    expected = (gate / (np.float16(1) + np.exp(-gate))) * gate
+    np.testing.assert_array_equal(actual, np.broadcast_to(expected, actual.shape))
