@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "gc/GpuBackend.h"
 #include "gc/Runtime/GpuRuntime.h"
 
 namespace mlir {
@@ -34,6 +35,7 @@ struct JitEngine;
 
 namespace gpu {
 struct Program;
+using GpuBackend = mlir::gc::GpuBackend;
 using FutureProgram = std::shared_future<std::shared_ptr<Program>>;
 
 struct CompileOptions {
@@ -42,6 +44,7 @@ struct CompileOptions {
   CompileOptions(const std::string &arch) : arch(arch) {}
   std::string arch;
   std::string igcOpts;
+  GpuBackend backend{GpuBackend::Default};
   bool wait{true};
   bool dump{false};
 };

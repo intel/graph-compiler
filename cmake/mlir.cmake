@@ -2,7 +2,7 @@ include_guard()
 
 find_package(MLIR REQUIRED CONFIG)
 
-if(NOT GC_DYLINK)
+if(NOT GC_DYLINK OR NOT GC_ENABLE_IGC)
   set(LLVM_LINK_LLVM_DYLIB OFF)
   set(MLIR_LINK_MLIR_DYLIB OFF)
 endif()
@@ -91,7 +91,7 @@ function(gc_remove_dylib_aggregate_deps)
   endwhile()
 endfunction()
 
-if(GC_DYLINK)
+if(GC_DYLINK AND GC_ENABLE_IGC)
   set(GC_LLVM_LINK_COMPONENTS LLVM)
   set(MLIR_LINK_COMPONENTS MLIR)
   set(MLIR_EXECUTION_ENGINE MLIRExecutionEngineShared)
@@ -121,9 +121,7 @@ else()
       MLIRFuncDialect
       MLIRGPUBufferDeallocationOpInterfaceImpl
       MLIRGPUDialect
-      MLIRGPUPipelines
       MLIRGPUTransforms
-      MLIRGPUXeVMTransforms
       MLIRIndexDialect
       MLIRLinalgDialect
       MLIRLinalgTransforms
@@ -144,12 +142,19 @@ else()
       MLIRUBDialect
       MLIRVectorBufferizableOpInterfaceImpl
       MLIRVectorDialect
-      MLIRVectorTransforms
+      MLIRVectorTransforms)
+  if(GC_ENABLE_IGC)
+    list(
+      APPEND
+      MLIR_DIALECT_LIBS
+      MLIRGPUPipelines
+      MLIRGPUXeVMTransforms
       MLIRXeGPUDialect
       MLIRXeGPUTransforms
       MLIRXeGPUUtils
       MLIRXeVMDialect
       MLIRXeVMTarget)
+  endif()
   set(MLIR_CONVERSION_LIBS
       MLIRArithToLLVM
       MLIRBuiltinToLLVMIRTranslation
@@ -165,12 +170,14 @@ else()
       MLIRSCFToGPU
       MLIRUBToLLVM
       MLIRVectorToLLVM
-      MLIRVectorToLLVMPass
-      MLIRVectorToXeGPU
-      MLIRXeVMToLLVMIRTranslation)
+      MLIRVectorToLLVMPass)
+  if(GC_ENABLE_IGC)
+    list(APPEND MLIR_CONVERSION_LIBS MLIRVectorToXeGPU
+         MLIRXeVMToLLVMIRTranslation)
+  endif()
 endif()
 
-if(GC_DYLINK)
+if(GC_DYLINK AND GC_ENABLE_IGC)
   target_link_libraries(GcInterface INTERFACE LLVM MLIR
                                               ${MLIR_EXECUTION_ENGINE})
 else()
@@ -180,11 +187,9 @@ else()
   llvm_map_components_to_libnames(GC_LLVM_LIBS ${GC_LLVM_LINK_COMPONENTS})
   target_link_libraries(
     GcInterface
-    INTERFACE ${MLIR_LINK_COMPONENTS}
-              ${MLIR_DIALECT_LIBS}
-              ${MLIR_CONVERSION_LIBS}
-              ${MLIR_EXECUTION_ENGINE}
-              ${GC_LLVM_LIBS}
-              LLVMX86CodeGen
-              LLVMSPIRVCodeGen)
+    INTERFACE ${MLIR_LINK_COMPONENTS} ${MLIR_DIALECT_LIBS}
+              ${MLIR_CONVERSION_LIBS} ${MLIR_EXECUTION_ENGINE} ${GC_LLVM_LIBS})
+  if(GC_ENABLE_IGC)
+    target_link_libraries(GcInterface INTERFACE LLVMSPIRVCodeGen)
+  endif()
 endif()

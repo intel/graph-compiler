@@ -1,12 +1,47 @@
-get_property(GC_PASS_LIBS GLOBAL PROPERTY GC_PASS_LIBS)
-get_property(GC_DIALECT_LIBS GLOBAL PROPERTY GC_DIALECT_LIBS)
+gc_add_mlir_library(
+  GcGpuCommonPasses
+  PARTIAL_SOURCES_INTENDED
+  Host/GpuToGcGpu.cpp
+  Host/MemrefCopyToGpuMemcpy.cpp
+  Preprocess/Decomposition.cpp
+  Preprocess/TensorConcatToLinalg.cpp
+  DEPENDS
+  GraphCompilerPassIncGen
+  MLIRLinalgxOpsIncGen
+  LINK_LIBS
+  PUBLIC
+  GcIR
+  GcInterface)
+
+gc_add_mlir_library(
+  GcGpuPipeline
+  PARTIAL_SOURCES_INTENDED
+  Pipeline.cpp
+  DEPENDS
+  GraphCompilerPassIncGen
+  LINK_LIBS
+  PUBLIC
+  GcGpuCommonPasses
+  GcInterface)
+target_compile_definitions(obj.GcGpuPipeline
+                           PRIVATE GC_ENABLE_SPIRV=$<BOOL:${GC_ENABLE_SPIRV}>)
+
+if(GC_ENABLE_SPIRV OR GC_ENABLE_OCL)
+  add_subdirectory(Portable)
+  target_link_libraries(GcGpuPipeline PUBLIC GcGpuPortablePasses)
+endif()
+
+if(NOT GC_ENABLE_IGC)
+  return()
+endif()
+
+add_dependencies(obj.GcGpuCommonPasses GcTensorMaskingOpInterfaceIncGen)
+
 gc_add_mlir_library(
   GcGpuPasses
-  Pipeline.cpp
+  PARTIAL_SOURCES_INTENDED
   Preprocess/GpuDeviceProps.cpp
-  Preprocess/TensorConcatToLinalg.cpp
   Preprocess/TensorReshapeToLinalg.cpp
-  Preprocess/Decomposition.cpp
   Tiling/TileContraction.cpp
   Tiling/TileGroupedMatmul.cpp
   Tiling/TileAttention.cpp
@@ -24,6 +59,7 @@ gc_add_mlir_library(
   Bufferization/RemoveAllocs.cpp
   Bufferization/DropUnitDims.cpp
   Bufferization/NormalizeMemrefLayouts.cpp
+  XeGPU/Pipeline.cpp
   XeGPU/GpuKernelOutline.cpp
   XeGPU/SetGpuFastMath.cpp
   XeGPU/SetLayouts.cpp
@@ -31,12 +67,12 @@ gc_add_mlir_library(
   XeGPU/Attention/HoistAttentionVLoad.cpp
   XeGPU/Attention/SetAttentionPrefetch.cpp
   XeGPU/Attention/SetAttentionLayouts.cpp
-  Host/MemrefCopyToGpuMemcpy.cpp
-  Host/GpuToGcGpu.cpp
   DEPENDS
   GraphCompilerPassIncGen
   GcTensorMaskingOpInterfaceIncGen
   LINK_LIBS
   PUBLIC
+  GcGpuCommonPasses
   GcIR
   GcInterface)
+target_link_libraries(GcGpuPipeline PUBLIC GcGpuPasses)
