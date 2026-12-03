@@ -363,9 +363,15 @@ void populateGPUPipeline(OpPassManager &pm,
 
   truncate = pipelineOpts.truncate;
   phase("XeGpu", [&]() {
+    static auto binFormat = []() {
+      if (!getGpuCompilerInfo().empty()) return "binary";
+      gcLogE("GPU kernels are lowered to SPIR-V and will be compiled by the "
+             "driver!");
+      return "isa";
+    }();
     gpu::GPUToXeVMPipelineOptions opts;
     opts.use64bitIndex = true;
-    opts.binaryFormat = "binary";
+    opts.binaryFormat = binFormat;
     opts.cmdOptions = igcCmdOptions;
     // The xevm target is attached by the GpuKernelOutline pass, with the chip
     // taken from the device attributes. The upstream pipeline would attach
