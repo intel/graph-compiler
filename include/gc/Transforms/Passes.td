@@ -112,6 +112,52 @@ def GuardEmptyTiles : Pass<"guard-empty-tiles", "func::FuncOp"> {
                            "tensor::TensorDialect"];
 }
 
+def FactorDequantTiles : Pass<"factor-dequant-tiles", "func::FuncOp"> {
+  let summary = "Apply dequantization scales and zero points per output tile.";
+  let description = [{
+    Applies the scales and zero points of dequantized weights once per output
+    instead of once per weight, in the K loops left by tiling. A loop step
+    that multiplies x with dequantized weights
+
+      %b   = linalg.generic ins(%w, %s, %z) { yield (w - z) * s }
+      %acc = linalg.matmul ins(%x, %b) outs(%acc)
+
+    where the scale `s` and the zero point `z` do not change along the
+    contraction dimension k within the tile (their operands have extent 1
+    along every dimension that k indexes, e.g. one quantization group per K
+    step) becomes
+
+      %q   = linalg.generic ins(%w, %z) { yield w - z }
+      %p   = linalg.matmul ins(%x, %q) outs(0.0 : f32)
+      %acc = linalg.generic ins(%p, %s) outs(%acc) { fma(s, p, acc) }  // f32
+
+    The scale is applied once per output and K step. The accumulator must
+    be f32, as the tiling of grouped matmuls produces for f16 outputs: the
+    partial sums are scaled before they are added, so rounding them to f16
+    would lose precision.
+
+    With `fold-zero-point`, the weights become the exact f16 values
+    `1536 + w`, whose bits are `w | 0x6600`, and the contraction starts at
+    `x * broadcast(-(1536 + z))` instead of zero. This needs f16 operands and
+    weights and zero points that are unsigned extensions of at most 9 bits.
+
+    This changes the rounding: `(w - z) * s` is no longer rounded to the
+    weight type. With the fold, both
+    sums carry the offset `1536 * sum(x)`, so the error grows with `sum(|x|)`,
+    and an infinite `x` gives NaN.
+
+    The values that only depend on n (the scale and the zero-point offset) are
+    computed in the shape of their operand tile and then collapsed to 1-D, so
+    that they are read with the access pattern of the original operands.
+  }];
+  let options = [
+    Option<"foldZeroPoint", "fold-zero-point", "bool", /*default=*/"true",
+           "Fold the zero point into the contraction start value.">
+  ];
+  let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
+                           "math::MathDialect", "tensor::TensorDialect"];
+}
+
 def SetKernelDepends : Pass<"set-kernel-depends", "func::FuncOp"> {
   let summary = "Set dependencies between GPU kernels.";
   let description = [{
