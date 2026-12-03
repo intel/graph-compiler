@@ -96,6 +96,53 @@ Kernel arguments are ordered as inputs followed by outputs. A reference function
 returns one NumPy array or a tuple of arrays for multiple outputs. The MLIR entry
 point must use the corresponding argument order, shapes, and element types.
 
+### Packed and Permuted Inputs
+
+Use `TensorInput` from `e2e.runner` when the logical tensor layout differs from
+its physical NumPy storage. The CPU reference receives the logical values; the
+GPU receives a separate contiguous storage buffer with explicit logical sizes
+and element strides. For example:
+
+```python
+weights = TensorInput(unsigned_weights, element_bits=4)
+scales = TensorInput(float16_scales, element_bits=16, order=(0, 2, 1))
+zeros = TensorInput(unsigned_zero_points, element_bits=4, order=(0, 2, 1))
+```
+
+Four-bit values must be unsigned integers in `[0, 15]`. Adjacent physical values
+are packed low nibble first: `[3, 10]` becomes byte `0xA3`. An odd final value
+uses the low nibble of a zero-padded byte. `order=(0, 2, 1)` stores logical
+`[expert, channel, group]` metadata as contiguous `[expert, group, channel]`
+data while retaining the original logical shape in the kernel descriptor.
+The binding validates element width, rank, nonnegative sizes and strides,
+arithmetic overflow, and the required storage extent.
+
+`test_swiglu.py` exercises unsigned-INT4 g64 dequantization and SwiGLU in both
+split (two grouped matmuls) and stacked (one wider grouped matmul followed by
+slices) forms. Each runs two compact shapes across balanced, uneven, and empty
+expert distributions, plus 256-expert, K=2048, N=512 shapes with
+balanced and empty/uneven groups. The larger cases allocate several hundred
+MB of packed weights and require additional memory for CPU references.
+Run the `high_memory` cases serially after the other tests finish. The CPU
+reference dequantizes one nonempty expert at a time, so temporary storage for
+dequantization does not grow with the number of experts.
+The split graph computes the up projection before the gate projection,
+with input tensor conversions before dequantization and branch-local fill
+constants, to exercise allocation reuse. The stacked graph exercises kernel
+dependencies through tensor slices between the projection and activation.
+The reference dequantizes in FP16 and models FP16 MMA accumulation by computing
+each K16 product in FP64 and rounding the updated accumulator to FP16 after
+each step, then evaluates the FP16 SiLU and multiply operations. FP64 avoids
+an extra FP32 rounding that can move an exact sum onto an FP16 rounding tie.
+This differs from a one-shot FP32 matmul rounded only at the end; the uncompressed
+grouped-matmul tests retain their FP32 reference.
+Comparisons use `rtol=1e-2, atol=1e-3`, including near-zero outputs. These tests
+do not establish signed-i4, g32, or full-reduction-group coverage.
+
+```sh
+python -m pytest -v python/test/e2e/tests/test_swiglu.py
+```
+
 ## Adding Tests
 
 Create an operation-specific `test_*.py` module under `e2e/tests` that supplies:
