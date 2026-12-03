@@ -14,7 +14,9 @@ def grouped_matmul_reference(tokens, weights, offsets, *, accumulation_step=None
                     @ weights[expert].astype(np.float32).T
                 ).astype(tokens.dtype)
             else:
-                accumulator = np.zeros((end - start, weights.shape[1]), dtype=tokens.dtype)
+                accumulator = np.zeros(
+                    (end - start, weights.shape[1]), dtype=tokens.dtype
+                )
                 for reduction in range(0, tokens.shape[1], accumulation_step):
                     chunk = slice(reduction, reduction + accumulation_step)
                     product = (

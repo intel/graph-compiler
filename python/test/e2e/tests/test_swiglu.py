@@ -139,11 +139,13 @@ def run_quantized_swiglu(run_e2e, layout, reduction, columns, counts):
     inputs = [np.cumsum(counts, dtype=np.int32), tokens]
     channels = 2 * columns if layout == "stacked" else columns
     for branch in range(1 if layout == "stacked" else 2):
-        scales = rng.uniform(0.01, 0.1, (len(counts), channels, reduction // 64)).astype(
-            np.float16
-        )
+        scales = rng.uniform(
+            0.01, 0.1, (len(counts), channels, reduction // 64)
+        ).astype(np.float16)
         zeros = rng.integers(0, 16, scales.shape, dtype=np.uint8)
-        weights = rng.integers(0, 16, (len(counts), channels, reduction), dtype=np.uint8)
+        weights = rng.integers(
+            0, 16, (len(counts), channels, reduction), dtype=np.uint8
+        )
         inputs.extend(
             (
                 TensorInput(scales, 16, (0, 2, 1)),

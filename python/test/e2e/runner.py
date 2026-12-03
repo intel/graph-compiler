@@ -46,7 +46,9 @@ def run_e2e(mlir, inputs, reference, *, rtol, atol, dump_input=False, dump=False
     if dump_input:
         print(mlir)
     inputs = tuple(
-        value if isinstance(value, TensorInput) else np.array(value, copy=True, order="C")
+        value
+        if isinstance(value, TensorInput)
+        else np.array(value, copy=True, order="C")
         for value in inputs
     )
     expected = reference(

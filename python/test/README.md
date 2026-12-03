@@ -120,21 +120,18 @@ arithmetic overflow, and the required storage extent.
 `test_swiglu.py` exercises unsigned-INT4 g64 dequantization and SwiGLU in both
 split (two grouped matmuls) and stacked (one wider grouped matmul followed by
 slices) forms. Each runs two compact shapes across balanced, uneven, and empty
-expert distributions, plus the original 256-expert, K=2048, N=512 shapes with
-balanced and empty/uneven groups. Original-size cases allocate several hundred
+expert distributions, plus 256-expert, K=2048, N=512 shapes with
+balanced and empty/uneven groups. The larger cases allocate several hundred
 MB of packed weights and require additional memory for CPU references.
-The split graph retains the supplied module's up-before-gate computation order,
+The split graph computes the up projection before the gate projection,
 with input tensor conversions before dequantization and branch-local fill
-constants, to exercise allocation reuse. It requires the multiple-consumer
-allocation-forwarding fix in [PR #476](https://github.com/intel/graph-compiler/pull/476),
-which is merged into this branch. Stacked execution also requires the
-kernel-dependency fix merged in [PR #483](https://github.com/intel/graph-compiler/pull/483).
+constants, to exercise allocation reuse. The stacked graph exercises kernel
+dependencies through tensor slices between the projection and activation.
 The reference dequantizes in FP16 and models FP16 MMA accumulation by computing
 each K16 product in FP64 and rounding the updated accumulator to FP16 after
 each step, then evaluates the FP16 SiLU and multiply operations. FP64 avoids
 an extra FP32 rounding that can move an exact sum onto an FP16 rounding tie.
-This differs
-from a one-shot FP32 matmul rounded only at the end; the existing uncompressed
+This differs from a one-shot FP32 matmul rounded only at the end; the uncompressed
 grouped-matmul tests retain their FP32 reference.
 Comparisons use `rtol=1e-2, atol=1e-3`, including near-zero outputs. These tests
 do not establish signed-i4, g32, or full-reduction-group coverage.
