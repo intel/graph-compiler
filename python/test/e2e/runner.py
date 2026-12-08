@@ -10,7 +10,7 @@ class TensorInput:
     order: tuple = None
 
     def __post_init__(self):
-        self.values = np.array(self.values, copy=True)
+        self.values = np.asarray(self.values)
         if self.order is None:
             self.order = tuple(range(self.values.ndim))
         if sorted(self.order) != list(range(self.values.ndim)):
@@ -27,10 +27,12 @@ class TensorInput:
         for position, axis in enumerate(self.order):
             strides[axis] = physical.strides[position] // physical.itemsize
         if self.element_bits == 4:
-            flat = physical.ravel().astype(np.uint8)
+            flat = physical.ravel().astype(np.uint8, copy=False)
             packed = flat[0::2].copy()
             packed[: flat.size // 2] |= flat[1::2] << 4
             physical = packed
+        elif not physical.flags.writeable:
+            physical = physical.copy()
         return physical, tuple(strides)
 
     def to_usm(self, graph_compiler):

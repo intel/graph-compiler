@@ -90,8 +90,7 @@ struct Usm {
 
   Usm(const nb::object &tensor, const std::vector<int64_t> &logicalShape,
       const std::vector<int64_t> &logicalStrides, unsigned elementBits,
-      bool shared = false)
-      : Usm(tensorSize(tensor), shared) {
+      bool shared = false) {
     if (!isArray(tensor))
       throw std::invalid_argument("Explicit layouts require a NumPy array");
     auto array = nb::cast<HostArray>(tensor);
@@ -117,13 +116,16 @@ struct Usm {
       extent += count * stride;
     }
     if (empty) extent = 0;
+    size_t storageSize = array.nbytes();
     if (extent > (std::numeric_limits<size_t>::max() - 7) / elementBits ||
-        (extent * elementBits + 7) / 8 != size)
+        (extent * elementBits + 7) / 8 != storageSize)
       throw std::invalid_argument(
           "Storage size does not match the logical layout");
-    shape.assign(logicalShape.begin(), logicalShape.end());
-    strides.assign(logicalStrides.begin(), logicalStrides.end());
-    copyFrom(array.data(), size);
+    Usm storage(storageSize, shared);
+    storage.shape.assign(logicalShape.begin(), logicalShape.end());
+    storage.strides.assign(logicalStrides.begin(), logicalStrides.end());
+    storage.copyFrom(array.data(), storageSize);
+    *this = std::move(storage);
   }
 
   // Non-copyable

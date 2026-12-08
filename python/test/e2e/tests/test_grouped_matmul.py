@@ -17,9 +17,16 @@ def test_tensor_input_layout():
     scales, strides = TensorInput(values.astype(np.float16), 16, (0, 2, 1)).storage()
     assert strides == (8, 1, 4)
     np.testing.assert_array_equal(scales, values.transpose(0, 2, 1))
-    odd, strides = TensorInput(np.array([3, 10, 5], dtype=np.uint8), 4).storage()
+    values = np.array([3, 10, 5], dtype=np.uint8)
+    odd, strides = TensorInput(values, 4).storage()
     np.testing.assert_array_equal(odd, [0xA3, 0x05])
+    np.testing.assert_array_equal(values, [3, 10, 5])
     assert strides == (1,)
+    readonly = scales.copy()
+    readonly.setflags(write=False)
+    storage, _ = TensorInput(readonly, 16).storage()
+    assert storage.flags.writeable
+    np.testing.assert_array_equal(storage, readonly)
 
 
 @pytest.mark.parametrize(
