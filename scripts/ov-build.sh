@@ -75,12 +75,6 @@ build_ov() {
     local stamp_file="$OV_BUILD_DIR/ov_gc_build.stamp"
     [ "$(cat "$stamp_file" 2>/dev/null)" = "$OV_HASH" ] && echo "OpenVINO build is up-to-date" && return 0
 
-    local exe= lib='*.so*' ze='libze_loader.so*' sys_ocl=ON
-    local hpp="$OV_DIR/thirdparty/ocl/clhpp_headers/include"
-    set -- -DOpenCL_HPP_INCLUDE_DIR="$hpp" -DOpenCL_HPP="$hpp/CL/opencl.hpp"
-    # The bundled OpenCL target is exported, so it must not get the source-tree hpp dir.
-    [ "${OS:-}" != Windows_NT ] || { exe=.exe lib='*.dll' ze='ze_loader.dll' sys_ocl=OFF; set --; }
-
     CCACHE_DISABLE=1 cmake -G Ninja -S "$OV_DIR" -B "$OV_BUILD_DIR" \
         -DCMAKE_BUILD_TYPE=$OV_BUILD_TYPE \
         -DMLIR_DIR="$MLIR_DIR" \
@@ -96,12 +90,15 @@ build_ov() {
         -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
         -DENABLE_NCC_STYLE=OFF \
         -DENABLE_STRICT_DEPENDENCIES=OFF \
-        -DENABLE_SYSTEM_OPENCL=$sys_ocl \
+        -DENABLE_SYSTEM_OPENCL=OFF \
         -DCPACK_GENERATOR=TGZ \
         -DCMAKE_CXX_FLAGS="-DOV_GPU_OPENCL_HPP_HAS_UUID -DOV_GPU_OPENCL_HPP_HAS_BUS_INFO" \
         -DGraphCompiler_DIR="$GC_INSTALL_DIR/lib/cmake/GraphCompiler" \
         -DGPU_RT_TYPE=ZE "$@"
     cmake --build "$OV_BUILD_DIR" --parallel "$MAX_JOBS"
+
+    local exe= lib='*.so*' ze='libze_loader.so*'
+    [ "${OS:-}" != Windows_NT ] || { exe=.exe lib='*.dll' ze='ze_loader.dll'; }
 
     local bin_src="$OV_DIR/bin/intel64/$OV_BUILD_TYPE"
     local bin_dir="$OV_INSTALL_DIR/bin/intel64/$OV_BUILD_TYPE"
