@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/MathExtras.h>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/vector.h>
@@ -117,8 +118,8 @@ struct Usm {
     }
     if (empty) extent = 0;
     size_t storageSize = array.nbytes();
-    if (extent > (std::numeric_limits<size_t>::max() - 7) / elementBits ||
-        (extent * elementBits + 7) / 8 != storageSize)
+    if (extent > std::numeric_limits<size_t>::max() / elementBits ||
+      llvm::divideCeil(extent * elementBits, 8) != storageSize)
       throw std::invalid_argument(
           "Storage size does not match the logical layout");
     Usm storage(storageSize, shared);

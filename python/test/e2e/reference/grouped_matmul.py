@@ -2,6 +2,10 @@ import numpy as np
 
 
 def grouped_matmul_reference(tokens, weights, offsets, *, accumulation_step=None):
+    """Use FP32 by default, or model rounding after each GPU MMA K step.
+
+    Remove the stepped reference once intel-sandbox/graph-compiler#144 is fixed.
+    """
     if accumulation_step is not None and accumulation_step <= 0:
         raise ValueError("accumulation_step must be positive")
     result = np.empty((tokens.shape[0], weights.shape[1]), dtype=tokens.dtype)

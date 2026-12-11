@@ -1,3 +1,22 @@
+"""Exercise unsigned INT4 g64 dequantization and SwiGLU on the GPU.
+
+The split graph computes up before gate, with input conversions before
+dequantization and branch-local fill constants to exercise allocation reuse.
+The stacked graph computes both projections in one grouped matmul and exercises
+kernel dependencies through tensor slices before activation.
+
+Both forms cover balanced, uneven, and empty expert distributions on compact
+shapes, plus balanced and empty/uneven cases with 256 experts, K=2048, and N=512.
+Run the high-memory cases serially: packed weights alone take several hundred
+MB. The CPU reference dequantizes one nonempty expert at a time to limit peak
+memory use.
+
+The reference dequantizes in FP16, computes each K16 product in FP64, and rounds
+the accumulator to FP16 after each MMA step before FP16 SiLU and multiplication.
+FP64 avoids an intermediate FP32 rounding onto an FP16 tie. The comparisons use
+rtol=1e-2 and atol=1e-3 and do not cover signed INT4, g32, or per-channel groups.
+"""
+
 from string import Template
 
 import numpy as np
@@ -171,6 +190,7 @@ def run_quantized_swiglu(run_e2e, layout, reduction, columns, counts):
     ids=["balanced", "uneven", "empty-middle-last", "empty-first", "empty-tail"],
 )
 def test_quantized_swiglu(run_e2e, layout, reduction, columns, counts):
+    """Compare compact split and stacked GPU graphs against the CPU reference."""
     run_quantized_swiglu(run_e2e, layout, reduction, columns, counts)
 
 
@@ -183,10 +203,12 @@ def test_quantized_swiglu(run_e2e, layout, reduction, columns, counts):
     ids=["balanced", "empty-and-uneven"],
 )
 def test_quantized_swiglu_original_size(run_e2e, layout, counts):
+    """Check GPU numerics at the original 256-expert workload size."""
     run_quantized_swiglu(run_e2e, layout, 2048, 512, counts)
 
 
 def test_split_graph_order():
+    """Preserve the operation order that exercises allocation reuse."""
     mlir = swiglu_mlir(256, 2048, 512, "split")
     assert mlir.index("%gate_scales:") < mlir.index("%up_scales:")
     assert mlir.index("%up_weight =") < mlir.index("%up_empty =")
@@ -196,6 +218,7 @@ def test_split_graph_order():
 
 
 def test_fp16_accumulation_rounding():
+    """Check that per-K16 FP16 rounding loses the 1 in 2048 + 1 - 2048."""
     tokens = np.ones((1, 48), dtype=np.float16)
     weights = np.zeros((1, 1, 48), dtype=np.float16)
     weights[0, 0, [0, 16, 32]] = [2048, 1, -2048]
@@ -211,6 +234,7 @@ def test_fp16_accumulation_rounding():
 
 
 def test_fp16_accumulation_avoids_double_rounding():
+    """Keep a sum just above an FP16 midpoint from rounding down via FP32."""
     tokens = np.zeros((1, 16), dtype=np.float16)
     weights = np.zeros((1, 1, 16), dtype=np.float16)
     tokens[0, :3] = [1, 2**-5, 2**-12]
@@ -226,6 +250,7 @@ def test_fp16_accumulation_avoids_double_rounding():
 
 
 def test_swiglu_reference():
+    """Check both reference layouts against an analytical result with an empty expert."""
     tokens = np.array([[1, 0], [0, 1]], dtype=np.float16)
     offsets = np.array([1, 1, 2], dtype=np.int32)
     gate = np.full((3, 2, 2), 3, dtype=np.uint8)
@@ -250,6 +275,7 @@ def test_swiglu_reference():
 
 
 def test_dequantize_group_boundaries():
+    """Apply each group's own metadata and reject incomplete weight groups."""
     weights = np.array([[[0, 15, 1, 14]]], dtype=np.uint8)
     scales = np.array([[[0.5, 0.25]]], dtype=np.float16)
     zeros = np.array([[[2, 3]]], dtype=np.uint8)
@@ -262,6 +288,7 @@ def test_dequantize_group_boundaries():
 
 @pytest.mark.parametrize("layout", ["split", "stacked"])
 def test_swiglu_reference_per_expert(monkeypatch, layout):
+    """Verify the reference dequantizes only active experts, one at a time."""
     from e2e.reference import grouped_matmul
 
     offsets = np.array([1, 1, 3], dtype=np.int32)

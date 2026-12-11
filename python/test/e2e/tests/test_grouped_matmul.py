@@ -43,38 +43,6 @@ def test_tensor_input_validation(values, bits, order):
         TensorInput(values, bits, order)
 
 
-@pytest.mark.gpu
-def test_explicit_usm_layout():
-    import graph_compiler
-
-    values = np.arange(16, dtype=np.uint8).reshape(2, 4, 2)
-    tensor = TensorInput(values, 4, (0, 2, 1))
-    expected, strides = tensor.storage()
-    actual = np.zeros_like(expected)
-    tensor.to_usm(graph_compiler).to(actual)
-    np.testing.assert_array_equal(actual, expected)
-
-
-@pytest.mark.gpu
-@pytest.mark.parametrize(
-    "shape,strides,bits",
-    [
-        ([2, 4], [4], 4),
-        ([-1], [1], 4),
-        ([16], [-1], 4),
-        ([2], [1], 4),
-        ([16], [1], 0),
-        ([16], [1], 16),
-        ([2**62], [8], 4),
-    ],
-)
-def test_explicit_usm_invalid_layout(shape, strides, bits):
-    import graph_compiler
-
-    with pytest.raises(ValueError):
-        graph_compiler.Usm(np.zeros(8, dtype=np.uint8), shape, strides, bits)
-
-
 def grouped_matmul_mlir(experts, reduction, columns):
     return Template(
         """

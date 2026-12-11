@@ -6,6 +6,7 @@ Graph Compiler uses complementary test layers:
   and FileCheck.
 - Direct-MLIR Python tests in this directory compile explicit MLIR, execute the
   generated GPU program, and compare numerical results with a NumPy reference.
+- Python binding tests in `test_usm.py` check USM transfers and validation.
 - PyTorch integration tests in `pytorch/` exercise the Python integration,
   including model export through torch-mlir where supported.
 
@@ -15,6 +16,7 @@ its MLIR, inputs, reference computation, and comparison tolerances.
 ```text
 python/test/
   conftest.py                 # cache policy and debug options
+  test_usm.py                 # USM binding tests
   pytorch/
     test_torch.py            # existing PyTorch integration tests
   e2e/
@@ -46,8 +48,12 @@ Run commands from the repository root. To run the direct-MLIR GPU tests without
 importing the optional PyTorch suite:
 
 ```sh
-python -m pytest -v python/test/e2e -m gpu
+python -m pytest -v python/test/e2e -m 'gpu and not high_memory'
+python -m pytest -v python/test/e2e -m 'gpu and high_memory'
 ```
+
+Run the high-memory cases serially after the other tests finish. To run the USM
+binding tests separately, use `python -m pytest -v python/test/test_usm.py`.
 
 Select an individual test module or use pytest's `-k` option to narrow the cases.
 For example:
@@ -116,32 +122,6 @@ uses the low nibble of a zero-padded byte. `order=(0, 2, 1)` stores logical
 data while retaining the original logical shape in the kernel descriptor.
 The binding validates element width, rank, nonnegative sizes and strides,
 arithmetic overflow, and the required storage extent.
-
-`test_swiglu.py` exercises unsigned-INT4 g64 dequantization and SwiGLU in both
-split (two grouped matmuls) and stacked (one wider grouped matmul followed by
-slices) forms. Each runs two compact shapes across balanced, uneven, and empty
-expert distributions, plus 256-expert, K=2048, N=512 shapes with
-balanced and empty/uneven groups. The larger cases allocate several hundred
-MB of packed weights and require additional memory for CPU references.
-Run the `high_memory` cases serially after the other tests finish. The CPU
-reference dequantizes one nonempty expert at a time, so temporary storage for
-dequantization does not grow with the number of experts.
-The split graph computes the up projection before the gate projection,
-with input tensor conversions before dequantization and branch-local fill
-constants, to exercise allocation reuse. The stacked graph exercises kernel
-dependencies through tensor slices between the projection and activation.
-The reference dequantizes in FP16 and models FP16 MMA accumulation by computing
-each K16 product in FP64 and rounding the updated accumulator to FP16 after
-each step, then evaluates the FP16 SiLU and multiply operations. FP64 avoids
-an extra FP32 rounding that can move an exact sum onto an FP16 rounding tie.
-This differs from a one-shot FP32 matmul rounded only at the end; the uncompressed
-grouped-matmul tests retain their FP32 reference.
-Comparisons use `rtol=1e-2, atol=1e-3`, including near-zero outputs. These tests
-do not establish signed-i4, g32, or full-reduction-group coverage.
-
-```sh
-python -m pytest -v python/test/e2e/tests/test_swiglu.py
-```
 
 ## Adding Tests
 
