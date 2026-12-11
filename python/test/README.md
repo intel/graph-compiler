@@ -6,6 +6,7 @@ Graph Compiler uses complementary test layers:
   and FileCheck.
 - Direct-MLIR Python tests in this directory compile explicit MLIR, execute the
   generated GPU program, and compare numerical results with a NumPy reference.
+- Python binding tests in `test_usm.py` check USM transfers and validation.
 - PyTorch integration tests in `pytorch/` exercise the Python integration,
   including model export through torch-mlir where supported.
 
@@ -15,6 +16,7 @@ its MLIR, inputs, reference computation, and comparison tolerances.
 ```text
 python/test/
   conftest.py                 # cache policy and debug options
+  test_usm.py                 # USM binding tests
   pytorch/
     test_torch.py            # existing PyTorch integration tests
   e2e/
@@ -46,8 +48,12 @@ Run commands from the repository root. To run the direct-MLIR GPU tests without
 importing the optional PyTorch suite:
 
 ```sh
-python -m pytest -v python/test/e2e -m gpu
+python -m pytest -v python/test/e2e -m 'gpu and not high_memory'
+python -m pytest -v python/test/e2e -m 'gpu and high_memory'
 ```
+
+Run the high-memory cases serially after the other tests finish. To run the USM
+binding tests separately, use `python -m pytest -v python/test/test_usm.py`.
 
 Select an individual test module or use pytest's `-k` option to narrow the cases.
 For example:
@@ -95,6 +101,27 @@ The `run_e2e` helper in `e2e/runner.py` implements the common numerical testing 
 Kernel arguments are ordered as inputs followed by outputs. A reference function
 returns one NumPy array or a tuple of arrays for multiple outputs. The MLIR entry
 point must use the corresponding argument order, shapes, and element types.
+
+### Packed and Permuted Inputs
+
+Use `TensorInput` from `e2e.runner` when the logical tensor layout differs from
+its physical NumPy storage. The CPU reference receives the logical values; the
+GPU receives a separate contiguous storage buffer with explicit logical sizes
+and element strides. For example:
+
+```python
+weights = TensorInput(unsigned_weights, element_bits=4)
+scales = TensorInput(float16_scales, element_bits=16, order=(0, 2, 1))
+zeros = TensorInput(unsigned_zero_points, element_bits=4, order=(0, 2, 1))
+```
+
+Four-bit values must be unsigned integers in `[0, 15]`. Adjacent physical values
+are packed low nibble first: `[3, 10]` becomes byte `0xA3`. An odd final value
+uses the low nibble of a zero-padded byte. `order=(0, 2, 1)` stores logical
+`[expert, channel, group]` metadata as contiguous `[expert, group, channel]`
+data while retaining the original logical shape in the kernel descriptor.
+The binding validates element width, rank, nonnegative sizes and strides,
+arithmetic overflow, and the required storage extent.
 
 ## Adding Tests
 
