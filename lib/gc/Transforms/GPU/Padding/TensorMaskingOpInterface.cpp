@@ -89,6 +89,23 @@ struct LinalgGenericOpMaskingInterface final
   }
 
 private:
+  /// True if the combiner is associative, commutative and idempotent
+  /// (combine(a, a) == a).
+  static bool isIdempotentCombiner(Operation *op) {
+    return isa<arith::MaxNumFOp, arith::MinNumFOp, arith::MaximumFOp,
+               arith::MinimumFOp, arith::MaxSIOp, arith::MinSIOp,
+               arith::MaxUIOp, arith::MinUIOp, arith::AndIOp, arith::OrIOp>(op);
+  }
+
+  /// Masks the padded part of each reduction dim: in front of each combiner,
+  /// an out-of-bounds input is replaced by a fallback value. For a matched
+  /// reduction with an associative, commutative and idempotent combiner (max,
+  /// min, and, or), that value is the reduction's own start value: its init,
+  /// read as one more input. The reduction already combines that value once,
+  /// so combining it again does not change the result, NaN included. Only a
+  /// -0/+0 tie may pick the other zero, which maxnumf and minnumf allow. Other
+  /// combiners, and chains that matchReduction rejects, use their neutral
+  /// element.
   static LogicalResult maskReductions(OpBuilder &builder,
                                       linalg::GenericOp origOp,
                                       linalg::GenericOp paddedOp) {
@@ -129,24 +146,59 @@ private:
           loc, getValueOrCreateConstantIntOp(builder, loc, isInBounds), cmp);
     }
 
-    for (auto [initIdx, initOpOperand] :
-         llvm::enumerate(paddedOp.getDpsInitsMutable())) {
+    // Collect the combiners first: adding an input below changes the operand
+    // and block argument lists.
+    // matchReduction may also return the ops of a chain it rejects; those
+    // keep the neutral element.
+    SmallVector<std::tuple<unsigned, Operation *, bool>> combiners;
+    for (unsigned initIdx = 0, e = paddedOp.getNumDpsInits(); initIdx < e;
+         ++initIdx) {
       SmallVector<Operation *> combinerOps;
-      matchReduction(paddedOp.getRegionOutputArgs(), initIdx, combinerOps);
-      for (Operation *combiner : combinerOps) {
+      bool matched = static_cast<bool>(
+          matchReduction(paddedOp.getRegionOutputArgs(), initIdx, combinerOps));
+      for (Operation *combiner : combinerOps)
+        combiners.emplace_back(initIdx, combiner, matched);
+    }
+
+    // Adds the init of result `initIdx` as one more input, with the same
+    // indexing map, and returns its block argument.
+    DenseMap<unsigned, Value> initArgs;
+    auto getInitArg = [&](unsigned initIdx) -> Value {
+      if (Value arg = initArgs.lookup(initIdx)) return arg;
+      OpOperand *init = paddedOp.getDpsInitOperand(initIdx);
+      Value initVal = init->get();
+      unsigned pos = paddedOp.getNumDpsInputs();
+      SmallVector<AffineMap> maps = paddedOp.getIndexingMapsArray();
+      maps.insert(maps.begin() + pos, paddedOp.getMatchingIndexingMap(init));
+      paddedOp.getInputsMutable().append(initVal);
+      paddedOp.setIndexingMapsAttr(builder.getAffineMapArrayAttr(maps));
+      Value arg = body.insertArgument(
+          pos, getElementTypeOrSelf(initVal.getType()), loc);
+      initArgs[initIdx] = arg;
+      return arg;
+    };
+
+    for (auto [initIdx, combiner, matched] : combiners) {
+      Value fallback;
+      // A matched reduction has one combiner. Its result is the yielded value,
+      // so it and its operands have the init's element type.
+      if (matched && isIdempotentCombiner(combiner)) {
+        fallback = getInitArg(initIdx);
+      } else {
         std::optional<TypedAttr> neutral = arith::getNeutralElement(combiner);
         if (!neutral) continue;
         builder.setInsertionPoint(combiner);
-        Value neutralVal = arith::ConstantOp::create(builder, loc, *neutral);
-        for (OpOperand &opOperand : combiner->getOpOperands()) {
-          auto bbArg = dyn_cast<BlockArgument>(opOperand.get());
-          if (bbArg && paddedOp.isDpsInit(paddedOp.getMatchingOpOperand(bbArg)))
-            continue;
-          Value masked = builder.createOrFold<arith::SelectOp>(
-              loc, getValueOrCreateConstantIntOp(builder, loc, isInBounds),
-              opOperand.get(), neutralVal);
-          opOperand.set(masked);
-        }
+        fallback = arith::ConstantOp::create(builder, loc, *neutral);
+      }
+      builder.setInsertionPoint(combiner);
+      for (OpOperand &opOperand : combiner->getOpOperands()) {
+        auto bbArg = dyn_cast<BlockArgument>(opOperand.get());
+        if (bbArg && paddedOp.isDpsInit(paddedOp.getMatchingOpOperand(bbArg)))
+          continue;
+        Value masked = builder.createOrFold<arith::SelectOp>(
+            loc, getValueOrCreateConstantIntOp(builder, loc, isInBounds),
+            opOperand.get(), fallback);
+        opOperand.set(masked);
       }
     }
     return success();
