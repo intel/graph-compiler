@@ -3,7 +3,8 @@
 // Without 'max_group_size' the row loop runs over all rows of 'lhs'. Every
 // tile covers one expert: its rows are clamped to the expert's group, which is
 // read from 'offsets', and the tile itself is a plain linalg.matmul with the
-// expert's weight matrix.
+// expert's weight matrix. The f16 output is accumulated in f32 and only
+// truncated to f16 when the tile is stored.
 
 #mapL = affine_map<(e, m, n, k) -> (m, k)>
 #mapW = affine_map<(e, m, n, k) -> (e, n, k)>
@@ -35,9 +36,12 @@
 // CHECK:           %[[CLAMPED:.+]] = arith.minsi %[[TILE]], %[[AVAIL]]
 // CHECK:           %[[SIZE:.+]] = arith.maxsi {{.*}}%[[CLAMPED]]
 // CHECK:           %[[OUT_T:.+]] = tensor.extract_slice %[[OUT]][%[[ROW0]], %[[N]]] [%[[SIZE]], [[#TN]]] [1, 1]
-// CHECK:           %[[INIT:.+]] = linalg.fill {{.*}}gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]]>{{.*}} outs(%[[OUT_T]]
+// CHECK:           %[[OUT_INIT:.+]] = linalg.fill {{.*}}gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]]>{{.*}} outs(%[[OUT_T]]
+//                  The f16 output is accumulated in a zero-filled f32 tile.
+// CHECK:           %[[ACC_EMPTY:.+]] = tensor.empty(%[[SIZE]]) : tensor<?x[[#TN]]xf32>
+// CHECK:           %[[ACC:.+]] = linalg.fill {{.*}}gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]]>{{.*}} ins(%{{.+}} : f32) outs(%[[ACC_EMPTY]]
 //                  The K loop of the plain matmul.
-// CHECK:           %[[RES:.+]] = scf.for %[[K:[^ ]+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%{{[^ ]+}} = %[[INIT]])
+// CHECK:           %[[RES:.+]] = scf.for %[[K:[^ ]+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%{{[^ ]+}} = %[[ACC]]) -> (tensor<?x[[#TN]]xf32>)
 //                  Consecutive WG/SG slices are merged; the expert dim is dropped.
 // CHECK:             tensor.extract_slice %[[LHS]][%[[ROW0]], %[[K]]] [%[[SIZE]], 64] [1, 1]
 // CHECK:             tensor.extract_slice %[[WEI]][%[[E]], %[[N]], %[[K]]] [1, [[#TN]], 64] [1, 1, 1]
@@ -45,8 +49,19 @@
 // CHECK:             linalg.matmul indexing_maps = [#[[MAP_A]], #[[MAP_B]], #[[MAP_C]]]
 // CHECK-SAME:          gc.tiling.level = 1
 // CHECK-SAME:          gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]], 64>
+// CHECK-SAME:          outs(%{{.+}} : tensor<?x[[#TN]]xf32>)
+//                  The accumulator is rounded to f16 once, when it is added to
+//                  the output.
+// CHECK:           %[[STORE:.+]] = linalg.generic
+// CHECK-SAME:        ins(%[[RES]] : tensor<?x[[#TN]]xf32>) outs(%[[OUT_INIT]] : tensor<?x[[#TN]]xf16>)
+// CHECK-SAME:        gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]]>
+// CHECK:           ^bb0(%[[A:.+]]: f32, %[[O:.+]]: f16):
+// CHECK:             %[[O32:.+]] = arith.extf %[[O]] : f16 to f32
+// CHECK:             %[[SUM:.+]] = arith.addf %[[O32]], %[[A]] : f32
+// CHECK:             %[[TRUNC:.+]] = arith.truncf %[[SUM]] : f32 to f16
+// CHECK:             linalg.yield %[[TRUNC]] : f16
 // CHECK:           scf.forall.in_parallel
-// CHECK:             tensor.parallel_insert_slice %[[RES]] into %[[OUT]][%{{.+}}, %[[N]]] [%{{.+}}, [[#TN]]] [1, 1]
+// CHECK:             tensor.parallel_insert_slice %[[STORE]] into %[[OUT]][%{{.+}}, %[[N]]] [%{{.+}}, [[#TN]]] [1, 1]
 // CHECK-NOT:     linalgx.grouped_matmul
 func.func @grouped_matmul(%lhs: tensor<?x256xf16>, %wei: tensor<8x512x256xf16>, %offs: tensor<8xi32>) -> tensor<?x512xf16> {
   %c0 = arith.constant 0 : index
@@ -86,6 +101,72 @@ func.func @grouped_matmul_max_group_size(%lhs: tensor<?x256xf16>, %wei: tensor<8
        max_group_size(%max)
        outs(%1 : tensor<?x512xf16>) -> tensor<?x512xf16>
   return %2 : tensor<?x512xf16>
+}
+
+// -----
+
+// A bf16 output is accumulated in f32 too.
+
+#mapL = affine_map<(e, m, n, k) -> (m, k)>
+#mapW = affine_map<(e, m, n, k) -> (e, n, k)>
+#mapO = affine_map<(e, m, n, k) -> (e)>
+#mapR = affine_map<(e, m, n, k) -> (m, n)>
+
+// CHECK-LABEL: func.func @grouped_matmul_bf16
+// CHECK:         scf.forall
+// CHECK:           %[[ACC:.+]] = linalg.fill {{.*}}ins(%{{.+}} : f32) outs(%{{.+}} : tensor<?x[[#TN:]]xf32>)
+// CHECK:           %[[RES:.+]] = scf.for {{.*}} iter_args(%{{[^ ]+}} = %[[ACC]]) -> (tensor<?x[[#TN]]xf32>)
+// CHECK:             linalg.matmul
+// CHECK-SAME:          ins(%{{.+}}, %{{.+}} : tensor<?x64xbf16>, tensor<[[#TN]]x64xbf16>) outs(%{{.+}} : tensor<?x[[#TN]]xf32>)
+// CHECK:           linalg.generic
+// CHECK-SAME:        ins(%[[RES]] : tensor<?x[[#TN]]xf32>) outs(%{{.+}} : tensor<?x[[#TN]]xbf16>)
+// CHECK:             arith.extf %{{.+}} : bf16 to f32
+// CHECK:             arith.addf
+// CHECK:             arith.truncf %{{.+}} : f32 to bf16
+// CHECK-NOT:     linalgx.grouped_matmul
+func.func @grouped_matmul_bf16(%lhs: tensor<?x256xbf16>, %wei: tensor<8x512x256xbf16>, %offs: tensor<8xi32>) -> tensor<?x512xbf16> {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : bf16
+  %total = tensor.dim %lhs, %c0 : tensor<?x256xbf16>
+  %0 = tensor.empty(%total) : tensor<?x512xbf16>
+  %1 = linalg.fill ins(%cst : bf16) outs(%0 : tensor<?x512xbf16>) -> tensor<?x512xbf16>
+  %2 = linalgx.grouped_matmul <{indexing_maps = [#mapL, #mapW, #mapO, #mapR]}>
+       ins(%lhs, %wei, %offs : tensor<?x256xbf16>, tensor<8x512x256xbf16>, tensor<8xi32>)
+       outs(%1 : tensor<?x512xbf16>) -> tensor<?x512xbf16>
+  return %2 : tensor<?x512xbf16>
+}
+
+// -----
+
+// An f32 output is already accumulated in f32: the matmul accumulates straight
+// into the output tile, there is nothing to convert.
+
+#mapL = affine_map<(e, m, n, k) -> (m, k)>
+#mapW = affine_map<(e, m, n, k) -> (e, n, k)>
+#mapO = affine_map<(e, m, n, k) -> (e)>
+#mapR = affine_map<(e, m, n, k) -> (m, n)>
+
+// CHECK-LABEL: func.func @grouped_matmul_f32_output
+// CHECK:         scf.forall {{.*}} shared_outs(%[[OUT:[^ ]+]] = %{{[^)]+}})
+// CHECK:           %[[OUT_T:.+]] = tensor.extract_slice %[[OUT]]
+// CHECK:           %[[INIT:.+]] = linalg.fill {{.*}} outs(%[[OUT_T]] : tensor<?x[[#TN:]]xf32>)
+// CHECK:           %[[RES:.+]] = scf.for {{.*}} iter_args(%{{[^ ]+}} = %[[INIT]]) -> (tensor<?x[[#TN]]xf32>)
+// CHECK:             linalg.matmul
+// CHECK-SAME:          outs(%{{.+}} : tensor<?x[[#TN]]xf32>)
+// CHECK-NOT:       linalg.generic
+// CHECK:           scf.forall.in_parallel
+// CHECK:             tensor.parallel_insert_slice %[[RES]] into %[[OUT]]
+// CHECK-NOT:     linalgx.grouped_matmul
+func.func @grouped_matmul_f32_output(%lhs: tensor<?x256xf16>, %wei: tensor<8x512x256xf16>, %offs: tensor<8xi32>) -> tensor<?x512xf32> {
+  %c0 = arith.constant 0 : index
+  %cst = arith.constant 0.000000e+00 : f32
+  %total = tensor.dim %lhs, %c0 : tensor<?x256xf16>
+  %0 = tensor.empty(%total) : tensor<?x512xf32>
+  %1 = linalg.fill ins(%cst : f32) outs(%0 : tensor<?x512xf32>) -> tensor<?x512xf32>
+  %2 = linalgx.grouped_matmul <{indexing_maps = [#mapL, #mapW, #mapO, #mapR]}>
+       ins(%lhs, %wei, %offs : tensor<?x256xf16>, tensor<8x512x256xf16>, tensor<8xi32>)
+       outs(%1 : tensor<?x512xf32>) -> tensor<?x512xf32>
+  return %2 : tensor<?x512xf32>
 }
 
 // -----

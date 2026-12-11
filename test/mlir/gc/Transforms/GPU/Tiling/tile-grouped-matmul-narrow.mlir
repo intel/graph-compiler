@@ -326,7 +326,9 @@ func.func @sliced_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %s
 // PAD-LABEL: func.func @n_tail
 // PAD: linalg.matmul
 // PAD-SAME: tensor<32x64xf16>, tensor<64x64xf16>
-// PAD-SAME: tensor<32x64xf16>
+// PAD-SAME: tensor<32x64xf32>
+// PAD: linalg.generic
+// PAD-SAME: ins(%{{.*}} : tensor<32x64xf32>) outs(%{{.*}} : tensor<32x64xf16>)
 // PAD: return {{.*}} : tensor<?x96xf16>
 func.func @n_tail(%a: tensor<?x128xf16>, %w: tensor<4x96x128xf16>, %z: tensor<4x96xi4>, %offs: tensor<4xi32>) -> tensor<?x96xf16> {
   %c0 = arith.constant 0 : index

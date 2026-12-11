@@ -21,6 +21,8 @@
 // CHECK:             linalg.fill
 // CHECK:             scf.for
 // CHECK:               linalg.matmul
+// CHECK:             linalg.generic
+// CHECK:               arith.truncf
 // CHECK:             %[[RELU:.+]] = linalg.generic
 // CHECK:               arith.maximumf
 // CHECK:             scf.yield %[[RELU]]

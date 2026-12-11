@@ -385,6 +385,16 @@ emitClampedRowTile(OpBuilder &b, Location loc, Value offsets, Value expertIdx,
   return {OpFoldResult(row0), OpFoldResult(size)};
 }
 
+/// Element type the K reduction is accumulated in: floats narrower than f32
+/// (f16, bf16, ...) are accumulated in f32, everything else in the output's
+/// own type.
+static Type getAccumulatorElementType(Type outElemType) {
+  auto floatType = dyn_cast<FloatType>(outElemType);
+  if (floatType && floatType.getWidth() < 32)
+    return Float32Type::get(outElemType.getContext());
+  return outElemType;
+}
+
 SmallVector<utils::IteratorType> GroupedMatmulOp::getLoopIteratorTypes() {
   return {utils::IteratorType::parallel, utils::IteratorType::parallel,
           utils::IteratorType::parallel, utils::IteratorType::reduction};
@@ -413,6 +423,16 @@ GroupedMatmulOp::getTiledImplementation(OpBuilder &builder,
 ///                                         (m, n, k) -> (n, k),
 ///                                         (m, n, k) -> (m, n)]
 ///            ins(%lhs, %wei) outs(%out)
+///
+/// If the output is narrower than f32 (e.g. f16), the matmul accumulates into
+/// a zero-filled f32 tile instead, which is then added to `%out` and truncated
+/// to the output type by a trailing elementwise linalg.generic:
+///
+///   %acc = linalg.fill ins(0.0 : f32) outs(tensor.empty() : tensor<3x64xf32>)
+///   %mm  = linalg.matmul ... ins(%lhs, %wei) outs(%acc)
+///   %res = linalg.generic ins(%mm) outs(%out) {
+///            truncf(extf(%out) + %mm)
+///          }
 ///
 /// The row offset and size are runtime values computed from `offsets`, see
 /// emitClampedRowTile().
@@ -486,16 +506,63 @@ FailureOr<TilingResult> GroupedMatmulOp::getTiledImplementation(
       AffineMapAttr::get(AffineMap::get(3, 0, {m, n}, ctx))};
   NamedAttribute indexingMaps(builder.getStringAttr("indexing_maps"),
                               builder.getArrayAttr(maps));
+  SmallVector<Operation *> slices = {lhsSlice.getOperation(),
+                                     weiSlice.getOperation(),
+                                     outSlice.getOperation()};
 
+  Type outElemType = outTileType.getElementType();
+  Type accElemType = getAccumulatorElementType(outElemType);
+  if (accElemType == outElemType) {
+    auto matmul = linalg::MatmulOp::create(
+        builder, loc, TypeRange{outTileType},
+        ValueRange{lhsSlice.getResult(), weiSlice.getResult()},
+        ValueRange{outSlice.getResult()},
+        ArrayRef<NamedAttribute>{indexingMaps});
+    return TilingResult{{matmul.getOperation()},
+                        SmallVector<Value>(matmul->getResults()),
+                        slices};
+  }
+
+  // The output is narrower than the accumulator (e.g. f16 or bf16). Same as
+  // the attention decomposition: accumulate the whole reduction into a
+  // zero-initialized f32 tile, and only round to the output type once, when
+  // the tile is added to the output:
+  //   acc[m, n]  = 0
+  //   acc[m, n] += lhs[m, k] * wei[n, k]
+  //   out[m, n]  = truncf(extf(out[m, n]) + acc[m, n])
+  // Accumulating straight into the output would round the partial sums after
+  // every K step, which loses precision quickly for large K.
+  SmallVector<OpFoldResult> tileSizes = {rowSize, sizes[kNDim]};
+  Value accEmpty =
+      tensor::EmptyOp::create(builder, loc, tileSizes, accElemType);
+  Value zero = arith::ConstantOp::create(builder, loc, accElemType,
+                                         builder.getZeroAttr(accElemType));
+  auto accInit = linalg::FillOp::create(builder, loc, ValueRange{zero},
+                                        ValueRange{accEmpty});
   auto matmul = linalg::MatmulOp::create(
-      builder, loc, TypeRange{outTileType},
+      builder, loc, TypeRange{accInit.getResult(0).getType()},
       ValueRange{lhsSlice.getResult(), weiSlice.getResult()},
-      ValueRange{outSlice.getResult()}, ArrayRef<NamedAttribute>{indexingMaps});
+      accInit.getResults(), ArrayRef<NamedAttribute>{indexingMaps});
 
-  return TilingResult{{matmul.getOperation()},
-                      SmallVector<Value>(matmul->getResults()),
-                      {lhsSlice.getOperation(), weiSlice.getOperation(),
-                       outSlice.getOperation()}};
+  AffineMap identity = builder.getMultiDimIdentityMap(outTileType.getRank());
+  auto store = linalg::GenericOp::create(
+      builder, loc, TypeRange{outTileType}, matmul->getResults(),
+      ValueRange{outSlice.getResult()},
+      SmallVector<AffineMap>{identity, identity},
+      SmallVector<utils::IteratorType>(outTileType.getRank(),
+                                       utils::IteratorType::parallel),
+      [&](OpBuilder &b, Location l, ValueRange args) {
+        Value prev = arith::ExtFOp::create(b, l, accElemType, args[1]);
+        Value sum = arith::AddFOp::create(b, l, prev, args[0]);
+        linalg::YieldOp::create(
+            b, l, arith::TruncFOp::create(b, l, outElemType, sum).getResult());
+      });
+
+  // The matmul goes first: it is the op the tiling passes keep working on.
+  return TilingResult{
+      {matmul.getOperation(), accInit.getOperation(), store.getOperation()},
+      SmallVector<Value>(store->getResults()),
+      slices};
 }
 
 LogicalResult GroupedMatmulOp::getResultTilePosition(

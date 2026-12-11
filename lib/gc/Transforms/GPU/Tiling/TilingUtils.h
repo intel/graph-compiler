@@ -110,15 +110,27 @@ inline void tagTileAndFuseResult(Operation *origConsumer,
   // avoid casts on the C++/mlir boundary.
   auto consumerTiles = llvm::map_to_vector(
       tiles, [](size_t v) { return static_cast<int64_t>(v); });
+  // The ops produced by tiling the consumer itself come first in the
+  // tiledAndFusedOps list, followed by one tiled op per fused producer. The
+  // consumer is usually tiled into a single op of the same kind, but it may
+  // also be tiled into several ops (e.g. linalgx.grouped_matmul is tiled into
+  // linalg.fill + linalg.matmul + linalg.generic when it accumulates in f32).
+  size_t numFused = result.fusedProducers.size();
+  size_t numTiled = result.tiledAndFusedOps.size() > numFused
+                        ? result.tiledAndFusedOps.size() - numFused
+                        : 1;
   auto it = result.tiledAndFusedOps.begin();
-  // Set tile-size attribute for the tiled op itself (e.g. linalg.matmul),
-  // it's always the first element in the tiledAndFusedOps list. The tiled op
-  // may have a different iteration domain (e.g. linalgx.grouped_matmul is
-  // tiled into linalg.matmul), in which case the tiles are remapped through
-  // the result indexing maps.
-  Operation *tiled = *it++;
-  auto tiledTi = dyn_cast<TilingInterface>(tiled);
-  if (tiledTi && !hasSameIterationDomain(origConsumer, tiled)) {
+  // Set tile-size attributes for the tiled ops themselves (e.g. linalg.matmul).
+  // A tiled op may have a different iteration domain (e.g.
+  // linalgx.grouped_matmul is tiled into linalg.matmul), in which case the
+  // tiles are remapped through the result indexing maps.
+  for (size_t i = 0; i < numTiled; ++i) {
+    Operation *tiled = *it++;
+    auto tiledTi = dyn_cast<TilingInterface>(tiled);
+    if (!tiledTi || hasSameIterationDomain(origConsumer, tiled)) {
+      mergeWgTileSizesAttr(tiled, consumerTiles);
+      continue;
+    }
     assert(llvm::none_of(
                llvm::zip(
                    cast<TilingInterface>(origConsumer).getLoopIteratorTypes(),
@@ -140,8 +152,6 @@ inline void tagTileAndFuseResult(Operation *origConsumer,
         tiled, remapTiles(tiles, getResultIndexingMap(origConsumer, 0),
                           getResultIndexingMap(tiled, 0),
                           tiledTi.getLoopIteratorTypes().size()));
-  } else {
-    mergeWgTileSizesAttr(tiled, consumerTiles);
   }
 
   auto consumerIdx = dyn_cast<IndexingMapOpInterface>(origConsumer);

@@ -56,3 +56,45 @@ def test_grouped_matmul(run_e2e, counts, reduction, columns):
         rtol=1e-2,
         atol=1e-3,
     )
+
+
+@pytest.mark.gpu
+def test_grouped_matmul_f32_accumulation(run_e2e):
+    # Each row sums 2048 + 1 + 1 - 2048 = 2, with the terms in different K
+    # tiles. An f16 accumulator rounds 2048 + 1 back to 2048 (the f16 spacing
+    # at 2048 is 2), so it would end up with 0 instead.
+    counts = (3, 0, 5)
+    reduction, columns = 256, 128
+    tokens = np.ones((sum(counts), reduction), dtype=np.float16)
+    weights = np.zeros((len(counts), columns, reduction), dtype=np.float16)
+    weights[:, :, [0, 64, 128, 192]] = [2048, 1, 1, -2048]
+    offsets = np.cumsum(counts, dtype=np.int32)
+    (output,) = run_e2e(
+        grouped_matmul_mlir(len(counts), reduction, columns),
+        (tokens, weights, offsets),
+        grouped_matmul_reference,
+        rtol=0,
+        atol=0,
+    )
+    assert np.all(output == 2)
+
+
+@pytest.mark.gpu
+def test_grouped_matmul_large_reduction(run_e2e):
+    # Positive inputs, so the partial sums only grow: with an f16 accumulator
+    # the rounding error of every K step adds up to several f16 ulps. With an
+    # f32 accumulator the result only differs from the reference by the final
+    # rounding to f16.
+    counts = (16, 33, 0, 47)
+    reduction, columns = 4096, 256
+    rng = np.random.default_rng(0)
+    tokens = rng.uniform(0, 1, (sum(counts), reduction)).astype(np.float16)
+    weights = rng.uniform(0, 1, (len(counts), columns, reduction)).astype(np.float16)
+    offsets = np.cumsum(counts, dtype=np.int32)
+    run_e2e(
+        grouped_matmul_mlir(len(counts), reduction, columns),
+        (tokens, weights, offsets),
+        grouped_matmul_reference,
+        rtol=2e-3,
+        atol=0,
+    )
