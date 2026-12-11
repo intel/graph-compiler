@@ -318,16 +318,19 @@ FailureOr<SmallVector<Value>> AttentionOp::decomposeOperation(OpBuilder &b) {
           tag(addOp, {M, K2});
         }
 
-        // rowMax = max(scaled, dim=1); mCur = max(mPrev, rowMax).
+        // mCur = max(mPrev, max(scaled, dim=1)), as one reduction that starts
+        // from mPrev. Starting from -inf would need one more max with mPrev,
+        // and maxnumf(x, -inf) does not fold (it is -inf when x is NaN). Both
+        // forms give the same value, because mPrev is never NaN: it starts at
+        // -inf, and maxnumf returns NaN only if both operands are NaN. Only
+        // the sign of a zero result may differ, which maxnumf allows.
         // Use maxnumf, not maximumf. The GPU needs extra NaN and sign checks
         // for maximumf. The two ops differ only on NaN inputs and on -0 vs
         // +0. In this decomposition neither changes the output: a NaN score
         // still makes exp(scaled - mCur) NaN, and both zero signs give the
         // same exp.
-        Value maxInit = createFilled(nb, loc, {seqDim}, accElemType, minusInf);
-        tag(maxInit.getDefiningOp(), {M});
         auto rowMaxOp = linalg::ReduceOp::create(
-            nb, loc, scaled, maxInit, ArrayRef<int64_t>{1},
+            nb, loc, scaled, mPrev, ArrayRef<int64_t>{1},
             [&](OpBuilder &rb, Location rl, ValueRange args) {
               linalg::YieldOp::create(
                   rb, rl,
@@ -335,15 +338,7 @@ FailureOr<SmallVector<Value>> AttentionOp::decomposeOperation(OpBuilder &b) {
                       .getResult());
             });
         tag(rowMaxOp, {M, K2});
-        auto mCurOp = createElementwise(
-            nb, loc, ValueRange{mPrev, rowMaxOp.getResult(0)},
-            createEmpty(nb, loc, {seqDim}, accElemType),
-            [](OpBuilder &eb, Location el, ValueRange args) {
-              return arith::MaxNumFOp::create(eb, el, args[0], args[1])
-                  .getResult();
-            });
-        Value mCur = mCurOp.getResult(0);
-        tag(mCurOp, {M});
+        Value mCur = rowMaxOp.getResult(0);
 
         // P = exp(scaled - mCur).
         auto mBcastOp = linalg::BroadcastOp::create(
