@@ -1,4 +1,4 @@
-//===--- Utils.cpp - Common utilities for attention optimizations ---------===//
+//===--- AttentionUtils.cpp - Common utilities for attention optimizations ===//
 //
 // This file is licensed under the Apache License v2.0 with LLVM Exceptions.
 // See https://llvm.org/LICENSE.txt for license information.
@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "gc/Transforms/GPU/AttentionOptimizations/Utils.h"
+#include "AttentionUtils.h"
 
 namespace mlir::gc::attention {
 
