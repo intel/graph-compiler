@@ -119,7 +119,7 @@ struct Usm {
     if (empty) extent = 0;
     size_t storageSize = array.nbytes();
     if (extent > std::numeric_limits<size_t>::max() / elementBits ||
-      llvm::divideCeil(extent * elementBits, 8) != storageSize)
+        llvm::divideCeil(extent * elementBits, 8) != storageSize)
       throw std::invalid_argument(
           "Storage size does not match the logical layout");
     Usm storage(storageSize, shared);
