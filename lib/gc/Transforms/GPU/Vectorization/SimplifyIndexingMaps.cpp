@@ -74,6 +74,13 @@ struct ExpandGroupedOperands final
         unsigned dimPos = 0;
         std::optional<int64_t> groups =
             getGroupCount(op, expr, groupSize, dimPos);
+        if (!groups && expr == getAffineConstantExpr(0, ctx) &&
+            map.getNumDims() == map.getNumResults() &&
+            !map.isFunctionOfDim(idx) && srcTy.getDimSize(idx) == 1) {
+          dimPos = idx;
+          groupSize = op.getStaticLoopRanges()[dimPos];
+          if (groupSize > 1) groups = 1;
+        }
         // The operand must hold exactly one value per group.
         if (!groups || srcTy.getDimSize(idx) != *groups) continue;
 

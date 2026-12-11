@@ -1,5 +1,24 @@
 // RUN: gc-opt %s --simplify-indexing-maps --split-input-file | FileCheck %s
 
+// CHECK-DAG: #[[IDENTITY:.+]] = affine_map<(d0, d1) -> (d0, d1)>
+// CHECK-LABEL: func.func @per_channel
+// CHECK: linalg.broadcast {{.*}} dimensions = [2]
+// CHECK: tensor.collapse_shape {{.*}} into tensor<32x64xf16>
+// CHECK: linalg.generic {indexing_maps = [#[[IDENTITY]], #[[IDENTITY]]]
+func.func @per_channel(%s: tensor<32x1xf16>, %o: tensor<32x64xf16>) -> tensor<32x64xf16> {
+  %r = linalg.generic {
+    indexing_maps = [affine_map<(d0, d1) -> (d0, 0)>,
+                     affine_map<(d0, d1) -> (d0, d1)>],
+    iterator_types = ["parallel", "parallel"]}
+    ins(%s : tensor<32x1xf16>) outs(%o : tensor<32x64xf16>) {
+  ^bb0(%scale: f16, %out: f16):
+    linalg.yield %scale : f16
+  } -> tensor<32x64xf16>
+  return %r : tensor<32x64xf16>
+}
+
+// -----
+
 // A single indexed value is broadcast across d1 in [0, 64), allowing the
 // floordiv map to become an identity map.
 // CHECK-DAG: #[[ID:.+]] = affine_map<(d0, d1) -> (d0, d1)>
