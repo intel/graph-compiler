@@ -1,5 +1,8 @@
 @PACKAGE_INIT@
 
+set(GraphCompiler_ENABLE_IGC @GC_ENABLE_IGC@)
+set(GraphCompiler_ENABLE_SPIRV @GC_ENABLE_SPIRV@)
+
 include(CMakeFindDependencyMacro)
 
 find_dependency(MLIR REQUIRED CONFIG)
