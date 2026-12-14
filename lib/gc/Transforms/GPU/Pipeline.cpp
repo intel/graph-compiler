@@ -279,6 +279,8 @@ void populateGPUPipeline(OpPassManager &pm,
     GpuDevicePropsOptions devProps;
     if (!pipelineOpts.arch.empty()) devProps.arch = pipelineOpts.arch;
     pm.addPass(createGpuDeviceProps(devProps));
+    // Match the row lookup before reshape lowering rewrites its expand_shape.
+    pm.addPass(createFuseRoutedReduction());
     pm.addNestedPass<func::FuncOp>(createTensorConcatToLinalg());
     pm.addNestedPass<func::FuncOp>(createTensorReshapeToLinalg());
   });
