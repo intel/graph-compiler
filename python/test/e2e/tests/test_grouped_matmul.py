@@ -56,3 +56,18 @@ def test_grouped_matmul(run_e2e, counts, reduction, columns):
         rtol=1e-2,
         atol=1e-3,
     )
+
+
+@pytest.mark.gpu
+def test_grouped_matmul_accumulator_precision(run_e2e):
+    tokens = np.ones((1, 192), dtype=np.float16)
+    weights = np.zeros((1, 64, 192), dtype=np.float16)
+    weights[:, :, [0, 64, 128]] = [2048, 1, -2048]
+    offsets = np.array([1], dtype=np.int32)
+    run_e2e(
+        grouped_matmul_mlir(1, 192, 64),
+        (tokens, weights, offsets),
+        grouped_matmul_reference,
+        rtol=0,
+        atol=0,
+    )

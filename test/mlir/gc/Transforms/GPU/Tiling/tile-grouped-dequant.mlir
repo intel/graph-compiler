@@ -1,5 +1,5 @@
 // RUN: gc-opt %s --gpu-dev-props --tile-contract --tile-grouped-matmul --split-input-file | FileCheck %s --check-prefix=TILE
-// RUN: gc-opt %s --gpu-dev-props --tile-contract --tile-grouped-matmul --simplify-indexing-maps --vectorize --split-input-file | FileCheck %s --check-prefix=VECTOR
+// RUN: gc-opt %s --gpu-dev-props --tile-contract --tile-grouped-matmul --apply-padding-level --simplify-indexing-maps --vectorize --split-input-file | FileCheck %s --check-prefix=VECTOR
 
 // Dequantization must happen on a K tile, not on the full weight tensor.
 // TILE-LABEL: func.func @matmul
@@ -64,7 +64,7 @@ func.func @matmul(%tokens: tensor<?x2048xf16>, %weights: tensor<512x2048xi4>,
 // TILE-LABEL: func.func @grouped_matmul
 // TILE-NOT: linalg.generic
 // TILE: scf.forall
-// TILE-NOT: linalg.generic
+// TILE: arith.extf {{.*}} : f16 to f32
 // TILE: scf.for %
 // TILE: %[[DEQUANT:.+]] = linalg.generic
 // TILE-SAME: tensor<1x[[#N:]]x[[#K:]]xi4>
@@ -74,7 +74,7 @@ func.func @matmul(%tokens: tensor<?x2048xf16>, %weights: tensor<512x2048xi4>,
 // TILE-SAME: tensor<1x[[#N]]x[[#K]]xf16> to tensor<[[#N]]x[[#K]]xf16>
 // TILE: linalg.matmul
 // TILE-SAME: ins(%{{.*}}, %[[SLICE]]
-// TILE-NOT: linalg.generic
+// TILE: arith.truncf {{.*}} : f32 to f16
 // TILE: return
 // VECTOR-LABEL: func.func @grouped_matmul
 // VECTOR-NOT: linalg.generic
@@ -83,6 +83,7 @@ func.func @matmul(%tokens: tensor<?x2048xf16>, %weights: tensor<512x2048xi4>,
 // VECTOR: vector.transfer_read {{.*}} : tensor<256x512x32xi4>, vector<1x64x1xi4>
 // VECTOR: vector.transfer_read {{.*}} : tensor<256x512x2048xi4>, vector<1x64x64xi4>
 // VECTOR: arith.mulf {{.*}} : vector<1x64x64xf16>
+// VECTOR: arith.truncf {{.*}} : vector<32x64xf32> to vector<32x64xf16>
 // VECTOR-NOT: linalg.generic
 // VECTOR: return
 #weights = affine_map<(e, n, k) -> (e, n, k)>
