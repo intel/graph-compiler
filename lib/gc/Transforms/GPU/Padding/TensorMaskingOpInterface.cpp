@@ -14,6 +14,7 @@
 #include "mlir/Dialect/Arith/Utils/Utils.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/Transforms/Transforms.h"
+#include "mlir/Dialect/Tensor/IR/Tensor.h"
 
 namespace mlir::gc {
 
@@ -84,6 +85,9 @@ struct LinalgGenericOpMaskingInterface final
 
     if (failed(maskReductions(builder, genericOp, paddedGeneric)))
       return failure();
+
+    IRRewriter rewriter(builder);
+    replaceUnreadInitPadsWithEmpty(rewriter, *result);
 
     return result->replacements;
   }
@@ -206,6 +210,49 @@ private:
 };
 
 } // namespace
+
+/// Drops the pad of an init whose padded contents are never read.
+///
+///   %slice = tensor.extract_slice %out[%off, 0] [%n, 64] [1, 1]
+///       : tensor<?x128xf16> to tensor<?x64xf16>
+///   %padded = tensor.pad %slice low[0, 0] high[%h, 0] { ... }
+///       : tensor<?x64xf16> to tensor<32x64xf16>
+///   %r = linalg.fill ins(%cst : f16) outs(%padded : tensor<32x64xf16>)
+///
+/// becomes
+///
+///   %empty = tensor.empty() : tensor<32x64xf16>
+///   %r = linalg.fill ins(%cst : f16) outs(%empty : tensor<32x64xf16>)
+void replaceUnreadInitPadsWithEmpty(RewriterBase &rewriter,
+                                    linalg::PadTilingInterfaceResult &result) {
+  auto linalgOp = dyn_cast<linalg::LinalgOp>(result.paddedOp.getOperation());
+  if (!linalgOp) return;
+
+  for (OpOperand &init : linalgOp.getDpsInitsMutable()) {
+    // The init comes from a pad that `rewriteAsPaddedOp` just created.
+    auto padOp = init.get().getDefiningOp<tensor::PadOp>();
+    if (!padOp || !llvm::is_contained(result.padOps, padOp)) continue;
+    RankedTensorType padType = padOp.getResultType();
+    if (!padType.hasStaticShape()) continue;
+    // Full tile: the pad adds nothing (`high[0, 0]`) and folds back to the
+    // destination slice; keep it so the result is written in place.
+    if (padOp.getSourceType() == padType) continue;
+    // The payload reads the init (e.g. matmul accumulator): keep its contents.
+    if (linalgOp.payloadUsesValueFromOperand(&init)) continue;
+
+    // In other cases the padding is not needed. We can safely replace it
+    // with a 'tensor.empty()' and erase the pad op.
+    OpBuilder::InsertionGuard g(rewriter);
+    rewriter.setInsertionPoint(padOp);
+    Value empty = tensor::EmptyOp::create(
+        rewriter, padOp.getLoc(), padType.getShape(), padType.getElementType());
+    rewriter.modifyOpInPlace(linalgOp, [&] { init.set(empty); });
+    if (padOp->use_empty()) {
+      llvm::erase(result.padOps, padOp);
+      rewriter.eraseOp(padOp);
+    }
+  }
+}
 
 void registerTensorMaskingOpInterfaceForLinalg(DialectRegistry &registry) {
   registry.addExtension(+[](MLIRContext *ctx, linalg::LinalgDialect *dialect) {
