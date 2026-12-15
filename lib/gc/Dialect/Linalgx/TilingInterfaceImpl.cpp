@@ -502,8 +502,9 @@ FailureOr<TilingResult> GroupedMatmulOp::getTiledImplementation(
           Type elementType = destType.getElementType();
           Value converted;
           if (elementType.isF32())
-            converted = arith::ExtFOp::create(nested, nestedLoc, elementType,
-                                              args.front());
+            converted =
+                arith::ExtFOp::create(nested, nestedLoc, elementType,
+                                      args.front(), arith::FastMathFlagsAttr{});
           else
             converted = arith::TruncFOp::create(nested, nestedLoc, elementType,
                                                 args.front());
