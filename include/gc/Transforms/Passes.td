@@ -175,14 +175,16 @@ def SimplifyIndexingMaps : Pass<"simplify-indexing-maps", "func::FuncOp"> {
   let summary = "Turn grouped (floordiv) indexing maps into projected permutations.";
   let description = [{
     Replace input indexing-map results of the form `d floordiv c` with `d`
-    by broadcasting and collapsing the corresponding operand dimension.
+    by broadcasting a single group or slicing and broadcasting each column
+    separately, then selecting the column for the current group index.
     This removes floordiv expressions that prevent linalg vectorization.
 
     Requires static operand shapes, a static trip count at most c or divisible
     by c, and exactly one operand value per group. The Vectorize pass folds
     reads through the resulting tensor reshapes into vector shape casts.
   }];
-  let dependentDialects = ["linalg::LinalgDialect", "tensor::TensorDialect"];
+  let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
+                           "tensor::TensorDialect"];
 }
 
 def Vectorize : Pass<"vectorize", "func::FuncOp"> {
