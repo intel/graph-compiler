@@ -17,9 +17,21 @@
 #include "gc/Transforms/TensorMaskingOpInterface.h.inc"
 // clang-format on
 
+namespace mlir::linalg {
+struct PadTilingInterfaceResult;
+} // namespace mlir::linalg
+
 namespace mlir::gc {
 
 void registerTensorMaskingOpInterfaceForLinalg(DialectRegistry &registry);
+
+/// `linalg::rewriteAsPaddedOp` pads every tensor operand, including inits that
+/// the payload never reads (e.g. the `outs` of `linalg.fill`). Such an init
+/// only has to provide the padded shape, not padded contents. Replaces the
+/// pads of these inits with a `tensor.empty` of the padded type, so the
+/// destination is not read for nothing.
+void replaceUnreadInitPadsWithEmpty(RewriterBase &rewriter,
+                                    linalg::PadTilingInterfaceResult &result);
 
 } // namespace mlir::gc
 

@@ -82,16 +82,13 @@ void debug(const char *fileName, int lineNum, const Args &...args) {
 } // namespace gc::log
 
 #ifdef NDEBUG
-#define gcLogD(...)
-#define gcLogI(...) gc::log::log(std::cerr, "INFO", __VA_ARGS__)
-#define gcLogE(...) gc::log::log(std::cerr, "ERROR", __VA_ARGS__)
+#define gcLogD(...) ((void)0)
+#define gcLogI(...) ::gc::log::log(std::cerr, "INFO", __VA_ARGS__)
+#define gcLogE(...) ::gc::log::log(std::cerr, "ERROR", __VA_ARGS__)
 #else
-
-#define gcLogD(...) gc::log::debug(__FILE__, __LINE__, __VA_ARGS__)
-#define gcLogE(...)                                                            \
-  gc::log::log(__FILE__, __LINE__, std::cerr, "ERROR", __VA_ARGS__)
+#define gcLogD(...) ::gc::log::debug(__FILE__, __LINE__, __VA_ARGS__)
 #define gcLogI(...)                                                            \
-  gc::log::log(__FILE__, __LINE__, std::cerr, "INFO", __VA_ARGS__)
+  ::gc::log::log(__FILE__, __LINE__, std::cerr, "INFO", __VA_ARGS__)
 #define gcLogE(...)                                                            \
-  gc::log::log(__FILE__, __LINE__, std::cerr, "ERROR", __VA_ARGS__)
+  ::gc::log::log(__FILE__, __LINE__, std::cerr, "ERROR", __VA_ARGS__)
 #endif
