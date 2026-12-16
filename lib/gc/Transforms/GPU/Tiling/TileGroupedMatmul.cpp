@@ -56,6 +56,8 @@ struct TileGroupedMatmul final
     using GMM = linalgx::GroupedMatmulOp;
     tg.tiles[GMM::kExpertDim] = 1;
     tg.sgTiles[GMM::kExpertDim] = 1;
+    // Order the work-group loop as (n, m, expert)
+    tg.interchange = {GMM::kNDim, GMM::kMDim, GMM::kExpertDim, GMM::kKDim};
   }
 
   void computeSgTiles(Target &tg) override {
