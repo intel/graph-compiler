@@ -11,9 +11,8 @@ Run the high-memory cases serially: packed weights alone take several hundred
 MB. The CPU reference dequantizes one nonempty expert at a time to limit peak
 memory use.
 
-The reference dequantizes in FP16, computes each K16 product in FP64, and rounds
-the accumulator to FP16 after each MMA step before FP16 SiLU and multiplication.
-FP64 avoids an intermediate FP32 rounding onto an FP16 tie. The comparisons use
+The reference dequantizes in FP16, accumulates each projection in FP32 across K,
+and casts the result to FP16 before SiLU and multiplication. The comparisons use
 rtol=1e-2 and atol=1e-3 and do not cover signed INT4, g32, or per-channel groups.
 """
 
@@ -217,8 +216,8 @@ def test_split_graph_order():
     assert mlir.index("%gate_output =") < mlir.index("%gate_fill_value =")
 
 
-def test_fp16_accumulation_rounding():
-    """Check that per-K16 FP16 rounding loses the 1 in 2048 + 1 - 2048."""
+def test_fp32_accumulation_preserves_cancellation():
+    """The FP32 accumulator retains the 1 in 2048 + 1 - 2048."""
     tokens = np.ones((1, 48), dtype=np.float16)
     weights = np.zeros((1, 1, 48), dtype=np.float16)
     weights[0, 0, [0, 16, 32]] = [2048, 1, -2048]
@@ -226,15 +225,10 @@ def test_fp16_accumulation_rounding():
     np.testing.assert_array_equal(
         grouped_matmul_reference(tokens, weights, offsets), [[1]]
     )
-    np.testing.assert_array_equal(
-        grouped_matmul_reference(tokens, weights, offsets, accumulation_step=16), [[0]]
-    )
-    with pytest.raises(ValueError):
-        grouped_matmul_reference(tokens, weights, offsets, accumulation_step=0)
 
 
-def test_fp16_accumulation_avoids_double_rounding():
-    """Keep a sum just above an FP16 midpoint from rounding down via FP32."""
+def test_fp32_accumulation_rounds_output_to_fp16():
+    """The FP32 sum lands on an FP16 midpoint, which rounds to even."""
     tokens = np.zeros((1, 16), dtype=np.float16)
     weights = np.zeros((1, 1, 16), dtype=np.float16)
     tokens[0, :3] = [1, 2**-5, 2**-12]
@@ -242,10 +236,6 @@ def test_fp16_accumulation_avoids_double_rounding():
     offsets = np.array([1], dtype=np.int32)
     np.testing.assert_array_equal(
         grouped_matmul_reference(tokens, weights, offsets), [[1]]
-    )
-    np.testing.assert_array_equal(
-        grouped_matmul_reference(tokens, weights, offsets, accumulation_step=16),
-        [[1 + 2**-10]],
     )
 
 
