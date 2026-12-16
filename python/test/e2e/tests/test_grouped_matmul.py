@@ -4,6 +4,43 @@ import numpy as np
 import pytest
 
 from e2e.reference.grouped_matmul import grouped_matmul_reference
+from e2e.runner import TensorInput
+
+
+def test_tensor_input_layout():
+    values = np.arange(16, dtype=np.uint8).reshape(2, 4, 2)
+    packed, strides = TensorInput(values, 4, (0, 2, 1)).storage()
+    assert strides == (8, 1, 4)
+    np.testing.assert_array_equal(
+        packed, [0x20, 0x64, 0x31, 0x75, 0xA8, 0xEC, 0xB9, 0xFD]
+    )
+    scales, strides = TensorInput(values.astype(np.float16), 16, (0, 2, 1)).storage()
+    assert strides == (8, 1, 4)
+    np.testing.assert_array_equal(scales, values.transpose(0, 2, 1))
+    values = np.array([3, 10, 5], dtype=np.uint8)
+    odd, strides = TensorInput(values, 4).storage()
+    np.testing.assert_array_equal(odd, [0xA3, 0x05])
+    np.testing.assert_array_equal(values, [3, 10, 5])
+    assert strides == (1,)
+    readonly = scales.copy()
+    readonly.setflags(write=False)
+    storage, _ = TensorInput(readonly, 16).storage()
+    assert storage.flags.writeable
+    np.testing.assert_array_equal(storage, readonly)
+
+
+@pytest.mark.parametrize(
+    "values,bits,order",
+    [
+        (np.array([16], dtype=np.uint8), 4, None),
+        (np.array([-1], dtype=np.int8), 4, None),
+        (np.ones((2, 2), dtype=np.float16), 16, (0, 0)),
+        (np.ones(2, dtype=np.float16), 8, None),
+    ],
+)
+def test_tensor_input_validation(values, bits, order):
+    with pytest.raises(ValueError):
+        TensorInput(values, bits, order)
 
 
 def grouped_matmul_mlir(experts, reduction, columns):

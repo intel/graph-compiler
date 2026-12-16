@@ -9,6 +9,7 @@
 
 #include "gc/Transforms/Passes.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
@@ -51,10 +52,74 @@ static std::optional<int64_t> getGroupCount(linalg::GenericOp op,
   return range / groupSize;
 }
 
-/// Rewrites an input map result `d floordiv c` to `d`. The operand is
-/// broadcast along a new dimension of size groupSize inserted after the
-/// indexed dimension, then collapsed back so each value repeats groupSize
-/// times along that dimension.
+static Value broadcastColumn(OpBuilder &builder, Location loc, Value column,
+                             int64_t axis, int64_t width) {
+  auto type = cast<RankedTensorType>(column.getType());
+  SmallVector<int64_t> shape(type.getShape());
+  shape.insert(shape.begin() + axis + 1, width);
+  Value empty =
+      tensor::EmptyOp::create(builder, loc, shape, type.getElementType());
+  Value broadcast = linalg::BroadcastOp::create(builder, loc, column, empty,
+                                                ArrayRef<int64_t>{axis + 1})
+                        .getResult()
+                        .front();
+  SmallVector<ReassociationIndices> reassociation;
+  for (int64_t dim = 0; dim < type.getRank(); ++dim) {
+    if (dim == axis) reassociation.push_back({dim, dim + 1});
+    else reassociation.push_back({dim < axis ? dim : dim + 1});
+  }
+  return tensor::CollapseShapeOp::create(builder, loc, broadcast,
+                                         reassociation);
+}
+
+static Value expandGroups(OpBuilder &builder, Location loc, Value input,
+                          int64_t axis, int64_t groupSize) {
+  auto type = cast<RankedTensorType>(input.getType());
+  int64_t numGroups = type.getDimSize(axis);
+  if (numGroups == 1)
+    return broadcastColumn(builder, loc, input, axis, groupSize);
+
+  int64_t width = numGroups * groupSize;
+  SmallVector<OpFoldResult> offsets(type.getRank(), builder.getIndexAttr(0));
+  SmallVector<OpFoldResult> strides(type.getRank(), builder.getIndexAttr(1));
+  auto sizes = getAsOpFoldResult(builder.getI64ArrayAttr(type.getShape()));
+  sizes[axis] = builder.getIndexAttr(1);
+  SmallVector<Value> columns;
+  for (int64_t group = 0; group < numGroups; ++group) {
+    offsets[axis] = builder.getIndexAttr(group);
+    Value column = tensor::ExtractSliceOp::create(builder, loc, input, offsets,
+                                                  sizes, strides);
+    columns.push_back(broadcastColumn(builder, loc, column, axis, width));
+  }
+
+  auto outputType = cast<RankedTensorType>(columns.front().getType());
+  Value output = tensor::EmptyOp::create(builder, loc, outputType.getShape(),
+                                         type.getElementType());
+  SmallVector<AffineMap> maps(numGroups + 1,
+                              builder.getMultiDimIdentityMap(type.getRank()));
+  SmallVector<utils::IteratorType> iterators(type.getRank(),
+                                             utils::IteratorType::parallel);
+  return linalg::GenericOp::create(
+             builder, loc, TypeRange{outputType}, columns, ValueRange{output},
+             maps, iterators,
+             [&](OpBuilder &nested, Location bodyLoc, ValueRange args) {
+               Value index = linalg::IndexOp::create(nested, bodyLoc, axis);
+               Value value = args.front();
+               for (int64_t group = 1; group < numGroups; ++group) {
+                 Value boundary = arith::ConstantIndexOp::create(
+                     nested, bodyLoc, group * groupSize);
+                 Value before = arith::CmpIOp::create(nested, bodyLoc,
+                                                      arith::CmpIPredicate::ult,
+                                                      index, boundary);
+                 value = arith::SelectOp::create(nested, bodyLoc, before, value,
+                                                 args[group]);
+               }
+               linalg::YieldOp::create(nested, bodyLoc, value);
+             })
+      .getResult(0);
+}
+
+/// Expand each grouped input so `d floordiv c` can be indexed directly by `d`.
 struct ExpandGroupedOperands final
     : public OpRewritePattern<linalg::GenericOp> {
   using OpRewritePattern::OpRewritePattern;
@@ -74,35 +139,27 @@ struct ExpandGroupedOperands final
         unsigned dimPos = 0;
         std::optional<int64_t> groups =
             getGroupCount(op, expr, groupSize, dimPos);
+        if (!groups && expr == getAffineConstantExpr(0, ctx) &&
+            map.getNumDims() == map.getNumResults() &&
+            !map.isFunctionOfDim(idx) && srcTy.getDimSize(idx) == 1) {
+          dimPos = idx;
+          groupSize = op.getStaticLoopRanges()[dimPos];
+          if (groupSize > 1) groups = 1;
+        }
         // The operand must hold exactly one value per group.
         if (!groups || srcTy.getDimSize(idx) != *groups) continue;
 
         Location loc = op.getLoc();
         rewriter.setInsertionPoint(op);
-        SmallVector<int64_t> expandedShape(srcTy.getShape());
-        expandedShape.insert(expandedShape.begin() + idx + 1, groupSize);
-        Value empty = tensor::EmptyOp::create(rewriter, loc, expandedShape,
-                                              srcTy.getElementType());
-        auto bcast = linalg::BroadcastOp::create(
-            rewriter, loc, operand->get(), empty,
-            ArrayRef<int64_t>{static_cast<int64_t>(idx) + 1});
-        SmallVector<ReassociationIndices> reassociation;
-        for (int64_t i = 0, e = srcTy.getRank(); i < e; ++i) {
-          if (i == static_cast<int64_t>(idx))
-            reassociation.push_back({i, i + 1});
-          else
-            reassociation.push_back(
-                {i < static_cast<int64_t>(idx) ? i : i + 1});
-        }
-        Value collapsed = tensor::CollapseShapeOp::create(
-            rewriter, loc, bcast.getResult().front(), reassociation);
+        Value expanded =
+            expandGroups(rewriter, loc, operand->get(), idx, groupSize);
 
         SmallVector<AffineExpr> results(map.getResults());
         results[idx] = getAffineDimExpr(dimPos, ctx);
         maps[operand->getOperandNumber()] =
             AffineMap::get(map.getNumDims(), map.getNumSymbols(), results, ctx);
         rewriter.modifyOpInPlace(op, [&] {
-          op->setOperand(operand->getOperandNumber(), collapsed);
+          op->setOperand(operand->getOperandNumber(), expanded);
           op.setIndexingMapsAttr(rewriter.getAffineMapArrayAttr(maps));
         });
         return success();

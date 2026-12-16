@@ -142,7 +142,7 @@ func.func @grouped_matmul(%tokens: tensor<?x2048xf16>,
 // VECTOR-LABEL: func.func @multiple_groups
 // VECTOR-NOT: linalg.generic
 // VECTOR: scf.for %
-// VECTOR: vector.transfer_read {{.*}} : tensor<512x64xf16>, vector<64x2xf16>
+// VECTOR-COUNT-2: vector.transfer_read {{.*}} : tensor<512x64xf16>, vector<64x1xf16>
 // VECTOR: vector.transfer_read {{.*}} : tensor<512x2048xi4>, vector<64x64xi4>
 // VECTOR: arith.mulf {{.*}} : vector<64x64xf16>
 // VECTOR-NOT: linalg.generic
