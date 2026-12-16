@@ -10,23 +10,43 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <string>
 #include <type_traits>
 
 #include <llvm/ADT/StringRef.h>
 
+#if GC_ENABLE_IGC
 #include <mlir/Target/LLVM/XeVM/Utils.h>
+#endif
 
 #include "gc/Utils/Log.h"
 
-inline llvm::StringRef getGpuCompilerInfo() {
-  static const std::string inf = []() {
-    auto i = mlir::xevm::SerializeGPUModuleBase::getCompilerInfo();
-    if (i.empty()) gcLogE("Unknown GPU compiler version!");
-    else gcLogD("GPU compiler: ", i);
-    return i;
-  }();
-  return inf;
+#if GC_ENABLE_IGC
+template <typename T, typename = void>
+struct HasGpuCompilerInfo : std::false_type {};
+template <typename T>
+struct HasGpuCompilerInfo<T, std::void_t<decltype(T::getCompilerInfo())>>
+    : std::true_type {};
+
+template <typename T> llvm::StringRef getGpuCompilerInfoImpl() {
+  if constexpr (HasGpuCompilerInfo<T>::value) {
+    static const std::string inf = []() {
+      auto i = T::getCompilerInfo();
+      if (i.empty()) gcLogE("Unknown GPU compiler version!");
+      else gcLogD("GPU compiler: ", i);
+      return std::string(i.data(), i.size());
+    }();
+    return inf;
+  }
+  return {};
 }
+
+inline llvm::StringRef getGpuCompilerInfo() {
+  return getGpuCompilerInfoImpl<mlir::xevm::SerializeGPUModuleBase>();
+}
+#else
+inline llvm::StringRef getGpuCompilerInfo() { return {}; }
+#endif
 
 template <typename T = const char *>
 T gcGetEnv(const char *name, T defaultValue = T()) {

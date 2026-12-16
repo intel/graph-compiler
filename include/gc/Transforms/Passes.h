@@ -9,6 +9,7 @@
 #ifndef GC_PASSES_H
 #define GC_PASSES_H
 
+#include "gc/GpuBackend.h"
 #include <mlir/Pass/Pass.h>
 #include <mlir/Pass/PassOptions.h>
 
@@ -25,6 +26,15 @@ class OpPassManager;
 namespace gc {
 struct GpuDevicePropsOptions;
 struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
+#if GC_ENABLE_SPIRV
+  Option<GpuBackend> backend{
+      *this, "backend", llvm::cl::desc("GPU code generation backend."),
+      llvm::cl::values(
+          clEnumValN(GpuBackend::Default, "default", "Default backend"),
+          clEnumValN(GpuBackend::XeGPU, "xegpu", "Intel XeGPU"),
+          clEnumValN(GpuBackend::SPIRV, "spirv", "Portable SPIR-V")),
+      llvm::cl::init(GpuBackend::Default)};
+#endif
   Option<std::string> arch{*this, "arch",
                            llvm::cl::desc("GPU architecture name."),
                            llvm::cl::init("")};
@@ -46,8 +56,16 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   // the file cache key calculations.
   // IMPORTANT: All new options must be added here!
   void addCacheKeyOpts(llvm::SmallVectorImpl<llvm::StringRef> &opts) const {
+#if GC_ENABLE_SPIRV
+    llvm::StringRef backendName = backend == GpuBackend::XeGPU   ? "xegpu"
+                                  : backend == GpuBackend::SPIRV ? "spirv"
+                                                                 : "default";
+    opts.append({arch, igcCmdOptions, backendName,
+                 enableAttentionPrefetch ? "1" : "0", wait ? "1" : "0"});
+#else
     opts.append({arch, igcCmdOptions, enableAttentionPrefetch ? "1" : "0",
                  wait ? "1" : "0"});
+#endif
   }
 
   // The following options do not impact the compilation result
@@ -63,7 +81,8 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
 
 DialectRegistry &getDialectRegistry();
 
-void populateGPUPipeline(mlir::OpPassManager &, const GPUPipelineOptions &);
+LogicalResult populateGPUPipeline(mlir::OpPassManager &,
+                                  const GPUPipelineOptions &);
 
 void registerGPUPipeline();
 
