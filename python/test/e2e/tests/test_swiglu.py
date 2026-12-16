@@ -13,7 +13,10 @@ memory use.
 
 The reference dequantizes in FP16, accumulates each projection in FP32 across K,
 and casts the result to FP16 before SiLU and multiplication. The comparisons use
-rtol=1e-2 and atol=1e-3 and do not cover signed INT4, g32, or per-channel groups.
+rtol=1e-2 and atol=2e-3 and do not cover signed INT4, g32, or per-channel groups.
+At K=2048, rounding the dequantized weights to FP16 alone moves near-zero outputs
+by about 1e-3 from the exact result, so the tolerance also accepts kernels that
+scale after the contraction instead of rounding each weight.
 """
 
 from string import Template
@@ -176,7 +179,7 @@ def run_quantized_swiglu(run_e2e, layout, reduction, columns, counts):
         inputs,
         swiglu_reference,
         rtol=1e-2,
-        atol=1e-3,
+        atol=2e-3,
     )
 
 
