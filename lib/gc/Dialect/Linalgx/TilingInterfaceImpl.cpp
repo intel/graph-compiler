@@ -487,13 +487,47 @@ FailureOr<TilingResult> GroupedMatmulOp::getTiledImplementation(
   NamedAttribute indexingMaps(builder.getStringAttr("indexing_maps"),
                               builder.getArrayAttr(maps));
 
+  Value init = outSlice.getResult();
+  auto outElementType = dyn_cast<FloatType>(outTileType.getElementType());
+  bool widen = outElementType && outElementType.getWidth() < 32;
+  auto convertTile = [&](Value input, Value dest) {
+    auto destType = cast<RankedTensorType>(dest.getType());
+    AffineMap identity = builder.getMultiDimIdentityMap(destType.getRank());
+    auto conversion = linalg::GenericOp::create(
+        builder, loc, TypeRange{destType}, ValueRange{input}, ValueRange{dest},
+        ArrayRef<AffineMap>{identity, identity},
+        SmallVector<utils::IteratorType>(destType.getRank(),
+                                         utils::IteratorType::parallel),
+        [&](OpBuilder &nested, Location nestedLoc, ValueRange args) {
+          Type elementType = destType.getElementType();
+          Value converted;
+          if (elementType.isF32())
+            converted =
+                arith::ExtFOp::create(nested, nestedLoc, elementType,
+                                      args.front(), arith::FastMathFlagsAttr{});
+          else
+            converted = arith::TruncFOp::create(nested, nestedLoc, elementType,
+                                                args.front());
+          linalg::YieldOp::create(nested, nestedLoc, converted);
+        });
+    return conversion.getResult(0);
+  };
+  if (widen) {
+    auto acc = tensor::EmptyOp::create(
+        builder, loc, SmallVector<OpFoldResult>{rowSize, sizes[kNDim]},
+        builder.getF32Type());
+    init = convertTile(init, acc.getResult());
+  }
+
   auto matmul = linalg::MatmulOp::create(
-      builder, loc, TypeRange{outTileType},
-      ValueRange{lhsSlice.getResult(), weiSlice.getResult()},
-      ValueRange{outSlice.getResult()}, ArrayRef<NamedAttribute>{indexingMaps});
+      builder, loc, TypeRange{init.getType()},
+      ValueRange{lhsSlice.getResult(), weiSlice.getResult()}, ValueRange{init},
+      ArrayRef<NamedAttribute>{indexingMaps});
+  Value result = matmul.getResult(0);
+  if (widen) result = convertTile(result, outSlice.getResult());
 
   return TilingResult{{matmul.getOperation()},
-                      SmallVector<Value>(matmul->getResults()),
+                      {result},
                       {lhsSlice.getOperation(), weiSlice.getOperation(),
                        outSlice.getOperation()}};
 }

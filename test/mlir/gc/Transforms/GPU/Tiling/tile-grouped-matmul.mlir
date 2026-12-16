@@ -35,9 +35,11 @@
 // CHECK:           %[[CLAMPED:.+]] = arith.minsi %[[TILE]], %[[AVAIL]]
 // CHECK:           %[[SIZE:.+]] = arith.maxsi {{.*}}%[[CLAMPED]]
 // CHECK:           %[[OUT_T:.+]] = tensor.extract_slice %[[OUT]][%[[ROW0]], %[[N]]] [%[[SIZE]], [[#TN]]] [1, 1]
-// CHECK:           %[[INIT:.+]] = linalg.fill {{.*}}gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]]>{{.*}} outs(%[[OUT_T]]
+// CHECK:           %[[INIT16:.+]] = linalg.fill {{.*}} outs(%[[OUT_T]]
+// CHECK:           %[[INIT:.+]] = linalg.generic {{.*}} ins(%[[INIT16]] : tensor<?x[[#TN]]xf16>) outs(%{{.+}} : tensor<?x[[#TN]]xf32>)
+// CHECK:             arith.extf {{.*}} : f16 to f32
 //                  The K loop of the plain matmul.
-// CHECK:           %[[RES:.+]] = scf.for %[[K:[^ ]+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%{{[^ ]+}} = %[[INIT]])
+// CHECK:           %[[ACC:.+]] = scf.for %[[K:[^ ]+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%{{[^ ]+}} = %[[INIT]]) -> (tensor<?x[[#TN]]xf32>)
 //                  Consecutive WG/SG slices are merged; the expert dim is dropped.
 // CHECK:             tensor.extract_slice %[[LHS]][%[[ROW0]], %[[K]]] [%[[SIZE]], 64] [1, 1]
 // CHECK:             tensor.extract_slice %[[WEI]][%[[E]], %[[N]], %[[K]]] [1, [[#TN]], 64] [1, 1, 1]
@@ -45,6 +47,11 @@
 // CHECK:             linalg.matmul indexing_maps = [#[[MAP_A]], #[[MAP_B]], #[[MAP_C]]]
 // CHECK-SAME:          gc.tiling.level = 1
 // CHECK-SAME:          gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]], 64>
+// CHECK-SAME:          -> tensor<?x[[#TN]]xf32>
+// CHECK-NOT:       arith.truncf
+// CHECK:           } {gc.tiling.level = 1 : i8}
+// CHECK:           %[[RES:.+]] = linalg.generic {{.*}} ins(%[[ACC]] : tensor<?x[[#TN]]xf32>)
+// CHECK:             arith.truncf {{.*}} : f32 to f16
 // CHECK:           scf.forall.in_parallel
 // CHECK:             tensor.parallel_insert_slice %[[RES]] into %[[OUT]][%{{.+}}, %[[N]]] [%{{.+}}, [[#TN]]] [1, 1]
 // CHECK-NOT:     linalgx.grouped_matmul

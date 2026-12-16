@@ -1,36 +1,16 @@
 import numpy as np
 
 
-def grouped_matmul_reference(tokens, weights, offsets, *, accumulation_step=None):
-    """Use FP32 by default, or model rounding after each GPU MMA K step.
-
-    Remove the stepped reference once intel-sandbox/graph-compiler#144 is fixed.
-    """
-    if accumulation_step is not None and accumulation_step <= 0:
-        raise ValueError("accumulation_step must be positive")
+def grouped_matmul_reference(tokens, weights, offsets):
+    """Accumulate in FP32 across K, then cast to the output dtype."""
     result = np.empty((tokens.shape[0], weights.shape[1]), dtype=tokens.dtype)
     start = 0
     for expert, end in enumerate(offsets):
         if end != start:
-            if accumulation_step is None:
-                result[start:end] = (
-                    tokens[start:end].astype(np.float32)
-                    @ weights[expert].astype(np.float32).T
-                ).astype(tokens.dtype)
-            else:
-                accumulator = np.zeros(
-                    (end - start, weights.shape[1]), dtype=tokens.dtype
-                )
-                for reduction in range(0, tokens.shape[1], accumulation_step):
-                    chunk = slice(reduction, reduction + accumulation_step)
-                    product = (
-                        tokens[start:end, chunk].astype(np.float64)
-                        @ weights[expert, :, chunk].astype(np.float64).T
-                    )
-                    accumulator = (accumulator.astype(np.float64) + product).astype(
-                        tokens.dtype
-                    )
-                result[start:end] = accumulator
+            result[start:end] = (
+                tokens[start:end].astype(np.float32)
+                @ weights[expert].astype(np.float32).T
+            ).astype(tokens.dtype)
         start = int(end)
     return result
 
@@ -73,7 +53,6 @@ def swiglu_reference(offsets, tokens, *projections):
                         zero_points[expert_slice],
                     ),
                     [end - start],
-                    accumulation_step=16,
                 )
             start = end
         projected.append(result)
