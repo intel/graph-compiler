@@ -12,13 +12,12 @@
 //   %b   = linalg.generic ins(%w, %s, %z) { yield sitofp(extui w - z) * s }
 //   %acc = linalg.matmul ins(%x, %b) outs(%acc)
 //
-// When the operands of s and z have extent 1 along every dimension that k
-// indexes, s and z only depend on n inside the tile, and
+// When the operand of s has extent 1 along every dimension that k indexes,
+// s only depends on n inside the tile, and
 //
-//   sum_k x[m,k] * (w[n,k] - z[n]) * s[n]
-//     = s[n] * sum_k x[m,k] * (w[n,k] - z[n])
+//   sum_k x[m,k] * q[n,k] * s[n] = s[n] * sum_k x[m,k] * q[n,k]
 //
-// so the step becomes
+// (here q = w - z), so the step becomes
 //
 //   %srow = collapse(linalg.generic ins(%s) { extf s })        // tensor<N>
 //   %q    = linalg.generic ins(%w, %z) { sitofp(extui w - z) }
@@ -26,19 +25,17 @@
 //   %acc  = linalg.generic ins(%p, %srow) outs(%acc) { fma(s, p, acc) }
 //
 // The accumulator must be f32 already (the tiling of grouped matmuls
-// accumulates f16 outputs in f32). With the zero-point fold, the weights
-// are the f16 values with the bits `w | 0x6600`, i.e. 1536 + w, and %p starts
-// at x * broadcast(-(1536 + z)) instead of zero.
+// accumulates f16 outputs in f32).
 //
 // The output form is chosen for what the rest of the GPU pipeline lowers well:
-//  - Values that only depend on n are computed in the shape of their operand
-//    tile (e.g. 1x64x1, the same access as before) and only the result is
-//    collapsed to 1-D. A collapsed operand tile would be read with a gather,
-//    and an i4 one cannot be read at all.
-//  - The 1-D values are used through projected-permutation maps or
-//    linalg.broadcast; maps with constant results are not vectorized.
-//  - The scale and the zero point are computed before the weights, so their
-//    loads are issued at the start of the loop body, as before the rewrite.
+//  - The scale is computed in the shape of its operand tile (e.g. 1x64x1, the
+//    same access as before) and only the result is collapsed to 1-D. A
+//    collapsed operand tile would be loaded element by element (a gather)
+//    instead of with a block load.
+//  - The 1-D scale is used through a projected-permutation map; maps with
+//    constant results are not vectorized.
+//  - The scale is computed before the weights, so its load is issued at the
+//    start of the loop body, as before the rewrite.
 //
 //===----------------------------------------------------------------------===//
 
@@ -50,13 +47,15 @@
 #include "mlir/Dialect/Linalg/IR/Linalg.h"
 #include "mlir/Dialect/Linalg/IR/LinalgInterfaces.h"
 #include "mlir/Dialect/Math/IR/Math.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/Support/Debug.h"
+
+#define DEBUG_TYPE "factor-dequant-tiles"
 
 namespace mlir::gc {
 #define GEN_PASS_DEF_FACTORDEQUANTTILES
@@ -67,46 +66,56 @@ using namespace mlir;
 
 namespace {
 
-unsigned bitWidth(Type t) {
-  return getElementTypeOrSelf(t).getIntOrFloatBitWidth();
+// Looks through `v` if it is an extract_slice that takes its whole static
+// source and only drops unit dims (offsets 0, strides 1, sizes equal to the
+// source shape), e.g.
+//
+//   %v = tensor.extract_slice %src[0, 0, 0] [1, 64, 64] [1, 1, 1]
+//       : tensor<1x64x64xf16> to tensor<64x64xf16>
+//
+// Then returns its source, sets `slice` and sets `kept` to the source dim of
+// each dim of `v`. Otherwise returns `v` itself with all of its dims kept.
+Value skipUnitDimSlice(Value v, tensor::ExtractSliceOp &slice,
+                       SmallVectorImpl<int64_t> &kept) {
+  kept.clear();
+  auto op = v.getDefiningOp<tensor::ExtractSliceOp>();
+  if (op) {
+    RankedTensorType srcTy = op.getSourceType();
+    bool wholeSource =
+        srcTy.hasStaticShape() &&
+        llvm::all_of(op.getMixedOffsets(), isZeroInteger) &&
+        llvm::all_of(op.getMixedStrides(), isOneInteger) &&
+        isEqualConstantIntOrValueArray(
+            op.getMixedSizes(),
+            getAsIndexOpFoldResult(op.getContext(), srcTy.getShape()));
+    if (wholeSource) {
+      llvm::SmallBitVector dropped = op.getDroppedDims();
+      for (int64_t d = 0; d < srcTy.getRank(); ++d)
+        if (!dropped.test(d)) kept.push_back(d);
+      slice = op;
+      return op.getSource();
+    }
+  }
+  for (int64_t d = 0; d < cast<ShapedType>(v.getType()).getRank(); ++d)
+    kept.push_back(d);
+  return v;
 }
 
-bool isZeroSlice(OffsetSizeAndStrideOpInterface op) {
-  return llvm::all_of(op.getMixedOffsets(), isZeroInteger) &&
-         llvm::all_of(op.getMixedStrides(), isOneInteger);
-}
-
-bool sameSlice(OffsetSizeAndStrideOpInterface a,
-               OffsetSizeAndStrideOpInterface b) {
-  return isEqualConstantIntOrValueArray(a.getMixedOffsets(),
-                                        b.getMixedOffsets()) &&
-         isEqualConstantIntOrValueArray(a.getMixedSizes(), b.getMixedSizes()) &&
-         isEqualConstantIntOrValueArray(a.getMixedStrides(),
-                                        b.getMixedStrides());
-}
-
-// A dequantization step found in a K loop; see the file comment.
+// A matmul with dequantized weights; see match().
 struct Match {
-  scf::ForOp loop;
-  unsigned iterIdx; // Index of the accumulator among the loop iter_args.
   linalg::MatmulOp mm;
   linalg::GenericOp deq;
   tensor::ExtractSliceOp rhsSlice; // deq result -> matmul rhs; may be null.
-  tensor::ExtractSliceOp accSlice; // iter_arg -> matmul init; may be null.
-  tensor::InsertSliceOp accInsert; // matmul result -> iter_arg; may be null.
-  unsigned kPos, nPos;             // k and n in the matmul rhs.
   unsigned nAcc;                   // n in the matmul init.
   // In the body of deq: yield q * s.
   Value q, s;
-  SmallVector<OpOperand *> sInputs;
-  // For the zero-point fold: q = sitofp(extui(w) - z).
-  BlockArgument w;
-  Value z;
-  SmallVector<OpOperand *> zInputs;
+  SmallVector<OpOperand *> sInputs; // The deq inputs that s reads.
 };
 
-// The ops of the body of `deq` that `v` depends on, in body order, and the
-// input operands whose block arguments it reads.
+// Collects the ops of the body of `deq` that `v` depends on into `ops` (in
+// body order), and the input operands whose block arguments they read into
+// `inputs`. Fails if `v` depends on the output, on linalg.index or on an op
+// that is not pure.
 LogicalResult backwardSlice(linalg::GenericOp deq, Value v,
                             SmallVectorImpl<Operation *> &ops,
                             SmallVectorImpl<OpOperand *> &inputs) {
@@ -135,9 +144,9 @@ LogicalResult backwardSlice(linalg::GenericOp deq, Value v,
   return success();
 }
 
-// True when `opnd` only depends on loop dimension `nG` of `deq` inside the
-// tile: exactly one of its dims is indexed by plain `nG`, and every other dim
-// has extent 1 (in particular the dims that k indexes).
+// Checks that `opnd` only depends on loop `nG` of `deq` inside the tile:
+// exactly one of its dims is indexed by plain `nG`, and every other dim has
+// extent 1 (in particular the dims that k indexes).
 bool isRowOperand(linalg::GenericOp deq, OpOperand *opnd, unsigned nG) {
   auto ty = dyn_cast<RankedTensorType>(opnd->get().getType());
   if (!ty || !ty.hasStaticShape()) return false;
@@ -154,8 +163,9 @@ bool isRowOperand(linalg::GenericOp deq, OpOperand *opnd, unsigned nG) {
   return nDims == 1;
 }
 
-// `v` is a value of the body of `deq` that only depends on n: the inputs it
-// reads are row operands with the same type and indexing map.
+// Checks that `v`, a value of the body of `deq`, only depends on n: all the
+// inputs it reads (collected into `inputs`) are row operands with the same
+// type and indexing map.
 LogicalResult matchRowValue(linalg::GenericOp deq, Value v, unsigned nG,
                             SmallVectorImpl<OpOperand *> &inputs) {
   SmallVector<Operation *> ops;
@@ -171,111 +181,104 @@ LogicalResult matchRowValue(linalg::GenericOp deq, Value v, unsigned nG,
   return success();
 }
 
-// The `arith.extui` that `v` comes from in the body. Null if there is none.
-arith::ExtUIOp extensionOf(Value v) {
-  return v.getDefiningOp<arith::ExtUIOp>();
-}
-
-FailureOr<Match> match(linalg::MatmulOp mm, bool foldZeroPoint) {
+// Matches a matmul whose rhs is an elementwise generic yielding q * s, where
+// the scale s does not change along k:
+//
+//   %b = linalg.generic ins(%w, %s : tensor<64x64xi4>, tensor<64x1xf16>) {
+//   ^bb0(%wi: i4, %si: f16, %o: f16):
+//     %q = arith.uitofp %wi : i4 to f16
+//     %r = arith.mulf %q, %si : f16
+//     linalg.yield %r : f16
+//   } -> tensor<64x64xf16>
+//   %mm = linalg.matmul ins(%x, %b) outs(%acc : tensor<32x64xf32>)
+//
+// s = %si comes from %s, which has extent 1 along k (one quantization group
+// per K step), so mm(x, q * s, acc) = acc + s * mm(x, q, 0). s may also be
+// computed from such inputs (e.g. extf %si); q can be anything. The rhs may
+// come through a slice that drops unit dims of %b (1x64x64 -> 64x64).
+//
+// Returns a 'Match' structure containing what 'rewrite()' needs:
+//  - the matmul
+//  - the generic and the slice (to clone the generic yielding q and feed it to
+//  the matmul)
+//  - q, s and the inputs s reads (to compute s once per n)
+//  - the position of n in the accumulator (to apply s per column).
+FailureOr<Match> match(linalg::MatmulOp mm) {
+  auto fail = [&](const char *why) {
+    LLVM_DEBUG(llvm::dbgs()
+               << DEBUG_TYPE ": " << mm.getLoc() << ": " << why << "\n");
+    return failure();
+  };
   Match m;
   m.mm = mm;
-  if (!mm.hasPureTensorSemantics() || mm.getNumDpsInputs() != 2 ||
-      mm.getNumDpsInits() != 1 || !mm->hasOneUse())
-    return failure();
+  MLIRContext *ctx = mm.getContext();
+
+  // Check that the matmul has one m, one n and one k, and no batch dims.
+  if (!mm.hasPureTensorSemantics()) return fail("not on tensors");
   FailureOr<linalg::ContractionDimensions> dims =
       linalg::inferContractionDims(mm);
   if (failed(dims) || !dims->batch.empty() || dims->m.size() != 1 ||
       dims->n.size() != 1 || dims->k.size() != 1)
-    return failure();
-  MLIRContext *ctx = mm.getContext();
+    return fail("not one m, n and k");
+
+  // Get which dims of the rhs are k and n, and which dim of the accumulator is
+  // n. E.g. for rhs (m, n, k) -> (n, k): nPos = 0, kPos = 1.
+  AffineExpr k = getAffineDimExpr(dims->k[0], ctx);
+  AffineExpr n = getAffineDimExpr(dims->n[0], ctx);
   AffineMap rhsMap = mm.getMatchingIndexingMap(mm.getDpsInputOperand(1));
   AffineMap accMap = mm.getMatchingIndexingMap(mm.getDpsInitOperand(0));
-  auto kPos = rhsMap.getResultPosition(getAffineDimExpr(dims->k[0], ctx));
-  auto nPos = rhsMap.getResultPosition(getAffineDimExpr(dims->n[0], ctx));
-  auto nAcc = accMap.getResultPosition(getAffineDimExpr(dims->n[0], ctx));
+  std::optional<unsigned> kPos = rhsMap.getResultPosition(k);
+  std::optional<unsigned> nPos = rhsMap.getResultPosition(n);
+  std::optional<unsigned> nAcc = accMap.getResultPosition(n);
   if (rhsMap.getNumResults() != 2 || !kPos || !nPos || !nAcc ||
       !accMap.isProjectedPermutation())
-    return failure();
-  m.kPos = *kPos;
-  m.nPos = *nPos;
+    return fail("unsupported indexing maps");
   m.nAcc = *nAcc;
 
-  // Element types: f16/bf16 operands and an f32 accumulator, as the tiling
-  // of grouped matmuls produces for f16 outputs. The partial sums are added
-  // to the accumulator after scaling, so they must not be rounded to f16.
+  // Check the element types: f16/bf16 x and an f32 accumulator. The partial
+  // sums are added to the accumulator after scaling, so they must not be
+  // rounded to f16.
   Type xTy = getElementTypeOrSelf(mm.getDpsInputs()[0]);
   if (!(xTy.isF16() || xTy.isBF16()) ||
       !getElementTypeOrSelf(mm.getDpsInits()[0]).isF32())
-    return failure();
+    return fail("not f16/bf16 x with an f32 accumulator");
 
-  // The accumulator: an iter_arg of the enclosing loop, possibly through a
-  // slice that is inserted back, and yielded.
-  m.loop = dyn_cast<scf::ForOp>(mm->getParentOp());
-  if (!m.loop) return failure();
-  Value init = mm.getDpsInits()[0];
-  m.accSlice = init.getDefiningOp<tensor::ExtractSliceOp>();
-  if (m.accSlice) {
-    if (!isZeroSlice(m.accSlice) ||
-        m.accSlice.getSourceType().getRank() != m.accSlice.getType().getRank())
-      return failure();
-    init = m.accSlice.getSource();
-    m.accInsert = dyn_cast<tensor::InsertSliceOp>(*mm->getUsers().begin());
-    if (!m.accInsert || m.accInsert.getDest() != init ||
-        !sameSlice(m.accSlice, m.accInsert) || !m.accInsert->hasOneUse())
-      return failure();
-  }
-  auto arg = dyn_cast<BlockArgument>(init);
-  if (!arg || arg.getOwner() != m.loop.getBody() ||
-      arg.getArgNumber() < m.loop.getNumInductionVars())
-    return failure();
-  m.iterIdx = arg.getArgNumber() - m.loop.getNumInductionVars();
-  Value yielded = mm->getResult(0);
-  if (m.accInsert) yielded = m.accInsert.getResult();
-  if (m.loop.getYieldedValues()[m.iterIdx] != yielded || !yielded.hasOneUse())
-    return failure();
-  // The iter_arg only feeds this step.
-  for (Operation *user : arg.getUsers())
-    if (user != m.accSlice && user != m.accInsert && user != mm)
-      return failure();
-
-  // The weights: the result of an elementwise generic, possibly through a
-  // slice that drops unit dims.
-  Value rhs = mm.getDpsInputs()[1];
+  // Find deq, the generic that produces the rhs, possibly through rhsSlice.
   SmallVector<int64_t> rhsToDeq; // rhs dim -> deq result dim.
-  if ((m.rhsSlice = rhs.getDefiningOp<tensor::ExtractSliceOp>())) {
-    RankedTensorType srcTy = m.rhsSlice.getSourceType();
-    if (!isZeroSlice(m.rhsSlice) || !srcTy.hasStaticShape() ||
-        !m.rhsSlice.getType().hasStaticShape() ||
-        !isEqualConstantIntOrValueArray(
-            m.rhsSlice.getMixedSizes(),
-            getAsIndexOpFoldResult(ctx, srcTy.getShape())))
-      return failure();
-    llvm::SmallBitVector dropped = m.rhsSlice.getDroppedDims();
-    for (int64_t d = 0; d < srcTy.getRank(); ++d)
-      if (!dropped.test(d)) rhsToDeq.push_back(d);
-    rhs = m.rhsSlice.getSource();
-  } else {
-    rhsToDeq = {0, 1};
-  }
-  m.deq = rhs.getDefiningOp<linalg::GenericOp>();
+  Value deqResult =
+      skipUnitDimSlice(mm.getDpsInputs()[1], m.rhsSlice, rhsToDeq);
+  m.deq = deqResult.getDefiningOp<linalg::GenericOp>();
   linalg::GenericOp deq = m.deq;
-  if (!deq || !deq.hasPureTensorSemantics() || deq.getNumDpsInits() != 1 ||
-      deq.getNumParallelLoops() != deq.getNumLoops() ||
-      !(m.rhsSlice ? m.rhsSlice->hasOneUse() : rhs.hasOneUse()))
-    return failure();
-  AffineMap outMap = deq.getIndexingMapMatchingResult(cast<OpResult>(rhs));
-  if (!outMap.isPermutation()) return failure();
-  unsigned kG = outMap.getDimPosition(rhsToDeq[m.kPos]);
-  unsigned nG = outMap.getDimPosition(rhsToDeq[m.nPos]);
+  if (!deq) return fail("rhs is not produced by a linalg.generic");
+  // Check that deq is elementwise (all loops parallel) with one result, which
+  // only feeds the matmul: otherwise q * s would still be computed.
+  if (!deq.hasPureTensorSemantics() || deq.getNumDpsInits() != 1 ||
+      deq.getNumParallelLoops() != deq.getNumLoops())
+    return fail("rhs generic is not elementwise");
+  if (!deqResult.hasOneUse() || (m.rhsSlice && !m.rhsSlice->hasOneUse()))
+    return fail("rhs has other users");
+
+  // Find the loops of deq that k and n of the matmul map to (kG, nG). Check
+  // that the other loops have extent 1 (e.g. the expert dim of a 1x64x64
+  // tile), and that nG is static: the scale becomes a tensor<N>.
+  AffineMap outMap =
+      deq.getIndexingMapMatchingResult(cast<OpResult>(deqResult));
+  if (!outMap.isPermutation()) return fail("rhs generic output map");
+  unsigned kG = outMap.getDimPosition(rhsToDeq[*kPos]);
+  unsigned nG = outMap.getDimPosition(rhsToDeq[*nPos]);
   SmallVector<int64_t> ranges = deq.getStaticLoopRanges();
   for (auto [d, r] : llvm::enumerate(ranges))
-    if (d != kG && d != nG && r != 1) return failure();
-  if (ShapedType::isDynamic(ranges[nG])) return failure();
+    if (d != kG && d != nG && r != 1)
+      return fail("rhs generic has a non-unit loop besides k and n");
+  if (ShapedType::isDynamic(ranges[nG])) return fail("dynamic n");
 
-  // yield q * s, with s only depending on n.
+  // Check that deq yields a mulf.
   Value result = deq.getBody()->getTerminator()->getOperand(0);
   auto mul = result.getDefiningOp<arith::MulFOp>();
-  if (!mul || mul->getBlock() != deq.getBody()) return failure();
+  if (!mul || mul->getBlock() != deq.getBody())
+    return fail("rhs generic does not yield a mulf");
+  // Iterate through both mulf operands to find s: the first one that only
+  // depends on n. The other one is q.
   for (int i : {0, 1}) {
     SmallVector<OpOperand *> inputs;
     if (succeeded(matchRowValue(deq, mul->getOperand(i), nG, inputs))) {
@@ -285,32 +288,14 @@ FailureOr<Match> match(linalg::MatmulOp mm, bool foldZeroPoint) {
       break;
     }
   }
-  if (!m.s || m.q.getType() != result.getType()) return failure();
-
-  // The zero-point fold: q = sitofp(extui(w) - z), with z = extui(...) only
-  // depending on n, f16 operands and at most 9-bit weights and zero points.
-  if (!foldZeroPoint) return m;
-  auto cvt = m.q.getDefiningOp<arith::SIToFPOp>();
-  auto sub = cvt ? cvt.getIn().getDefiningOp<arith::SubIOp>() : nullptr;
-  auto wExt = sub ? extensionOf(sub.getLhs()) : nullptr;
-  auto zExt = sub ? extensionOf(sub.getRhs()) : nullptr;
-  if (!wExt || !zExt || !m.q.getType().isF16() || !xTy.isF16() ||
-      bitWidth(wExt.getIn().getType()) > 9 ||
-      bitWidth(zExt.getIn().getType()) > 9)
-    return m;
-  auto wArg = dyn_cast<BlockArgument>(wExt.getIn());
-  SmallVector<OpOperand *> zInputs;
-  if (!wArg || wArg.getOwner() != deq.getBody() ||
-      !deq.isDpsInput(deq.getMatchingOpOperand(wArg)) ||
-      failed(matchRowValue(deq, sub.getRhs(), nG, zInputs)))
-    return m;
-  m.w = wArg;
-  m.z = sub.getRhs();
-  m.zInputs = std::move(zInputs);
+  if (!m.s) return fail("no mulf operand only depends on n");
+  // Check that q has the type of q * s: it replaces it as the matmul rhs.
+  if (m.q.getType() != result.getType()) return fail("q has another type");
   return m;
 }
 
-// The wg tile sizes of `mm` for the dims of its init, if it has them.
+// Gets the wg tile sizes of `mm` for the dims of its init (e.g. [m, n] of
+// [m, n, k]), or nullopt if `mm` has no wg tile sizes.
 std::optional<SmallVector<int64_t>> accTiles(linalg::MatmulOp mm) {
   auto attr = mm->getAttrOfType<DenseI64ArrayAttr>(gc::GC_ATTR_WG_TILE_SIZES);
   if (!attr) return std::nullopt;
@@ -321,16 +306,18 @@ std::optional<SmallVector<int64_t>> accTiles(linalg::MatmulOp mm) {
   return tiles;
 }
 
+// Sets the wg tile sizes `tiles` on `op`, if there are any.
 void setTiles(Operation *op, std::optional<ArrayRef<int64_t>> tiles) {
   if (tiles)
     op->setAttr(gc::GC_ATTR_WG_TILE_SIZES,
                 DenseI64ArrayAttr::get(op->getContext(), *tiles));
 }
 
-// The value `v` of the body of `deq`, followed by `fn`, computed over the
-// shape of its row operands `inputs` and collapsed to 1-D: tensor<N x elemTy>.
-// The operand tiles are read as before; a collapsed operand tile would be
-// read with a gather, and a copy generic would fold away.
+// Builds fn(v), where `v` is a value of the body of `deq`, as a 1-D
+// tensor<N x elemTy>: computes it with a generic over the shape of its row
+// operands `inputs`, then collapses the result.
+// Collapsing the result rather than the operands keeps the loads of the
+// operands as they were (see the file comment).
 Value buildRow(OpBuilder &b, linalg::GenericOp deq, Value v,
                ArrayRef<OpOperand *> inputs, Type elemTy,
                function_ref<Value(OpBuilder &, Location, Value)> fn) {
@@ -361,23 +348,34 @@ Value buildRow(OpBuilder &b, linalg::GenericOp deq, Value v,
   return tensor::CollapseShapeOp::create(b, loc, row.getResult(0), all);
 }
 
+// Rewrites a match (see match()) so that s is applied after the matmul. For
+// the example of match():
+//
+//   %s32 = linalg.generic ins(%s : tensor<64x1xf16>) { extf }
+//   %srow = tensor.collapse_shape %s32 : tensor<64x1xf32> into tensor<64xf32>
+//   %q = linalg.generic ins(%w, %s : ...) { yield uitofp(%wi) }
+//   %zero = linalg.fill ins(0.0 : f32) outs(... : tensor<32x64xf32>)
+//   %p = linalg.matmul ins(%x, %q) outs(%zero)
+//   %new = linalg.generic ins(%p, %srow) outs(%acc) { fma(s, p, acc) }
+//
+// %new replaces %mm, and the old generic is erased. s is computed in the
+// shape of its input tile and only then collapsed, at the start of the step,
+// so that it is read as before. The new ops get the wg tile sizes of the
+// matmul for padding and vectorization.
 void rewrite(RewriterBase &rewriter, Match &m) {
   linalg::MatmulOp mm = m.mm;
   linalg::GenericOp deq = m.deq;
   Location loc = mm.getLoc();
-  Type f16 = rewriter.getF16Type(), f32 = rewriter.getF32Type();
+  Type f32 = rewriter.getF32Type();
   std::optional<SmallVector<int64_t>> tiles = accTiles(mm);
   auto tilesRef = [&]() -> std::optional<ArrayRef<int64_t>> {
     if (tiles) return ArrayRef<int64_t>(*tiles);
     return std::nullopt;
   };
 
-  scf::ForOp loop = m.loop;
-  Value acc = loop.getRegionIterArg(m.iterIdx);
-
-  // 1. The values that only depend on n, then the weights, at the generic.
+  // 1. Build the scale, then the weights, at the generic.
   rewriter.setInsertionPoint(deq);
-  // The scale is extended to f32 here, at the start of the step: with the
+  // Extend the scale to f32 here, at the start of the step: with the
   // extension in the epilogue, a scale that is a plain operand would be read
   // there, after the contractions, which is slower.
   Value sRow =
@@ -387,93 +385,40 @@ void rewrite(RewriterBase &rewriter, Match &m) {
                  return arith::ExtFOp::create(b, l, b.getF32Type(), s,
                                               arith::FastMathFlagsAttr{});
                });
-  Value zRow;
-  if (m.w)
-    zRow = buildRow(rewriter, deq, m.z, m.zInputs, f16,
-                    [&](OpBuilder &b, Location l, Value z) -> Value {
-                      Value zf =
-                          arith::UIToFPOp::create(b, l, b.getF16Type(), z);
-                      Value off = arith::ConstantOp::create(
-                          b, l, b.getFloatAttr(b.getF16Type(), 1536.0));
-                      return arith::NegFOp::create(
-                          b, l, arith::AddFOp::create(b, l, zf, off));
-                    });
-  Value weights;
-  if (m.w) {
-    // bits(1536 + w) = w | 0x6600.
-    OpOperand *wOpnd = deq.getMatchingOpOperand(m.w);
-    auto resTy = cast<RankedTensorType>(deq.getResult(0).getType());
-    Value empty = tensor::EmptyOp::create(rewriter, loc, resTy.getShape(), f16);
-    SmallVector<AffineMap> maps{
-        deq.getMatchingIndexingMap(wOpnd),
-        deq.getIndexingMapMatchingResult(cast<OpResult>(deq.getResult(0)))};
-    auto op = linalg::GenericOp::create(
-        rewriter, deq.getLoc(), empty.getType(), wOpnd->get(), empty, maps,
-        deq.getIteratorTypesArray(),
-        [&](OpBuilder &b, Location l, ValueRange args) {
-          Type i16 = b.getI16Type();
-          Value w16 = arith::ExtUIOp::create(b, l, i16, args[0]);
-          Value bias =
-              arith::ConstantOp::create(b, l, b.getIntegerAttr(i16, 0x6600));
-          Value bits = arith::OrIOp::create(b, l, w16, bias);
-          linalg::YieldOp::create(
-              b, l, arith::BitcastOp::create(b, l, f16, bits).getResult());
-        });
-    op->setDiscardableAttrs(deq->getDiscardableAttrDictionary());
-    weights = op.getResult(0);
-  } else {
-    // The same generic, yielding q instead of q * s.
-    IRMapping mapping;
-    auto op = cast<linalg::GenericOp>(rewriter.clone(*deq, mapping));
-    Operation *yield = op.getBody()->getTerminator();
-    rewriter.modifyOpInPlace(
-        yield, [&] { yield->setOperand(0, mapping.lookup(m.q)); });
-    for (Operation &op :
-         llvm::make_early_inc_range(llvm::reverse(*op.getBody())))
-      if (isOpTriviallyDead(&op)) rewriter.eraseOp(&op);
-    weights = op.getResult(0);
-  }
+  // Clone the generic, yielding q instead of q * s.
+  IRMapping mapping;
+  auto qGen = cast<linalg::GenericOp>(rewriter.clone(*deq, mapping));
+  Operation *yield = qGen.getBody()->getTerminator();
+  rewriter.modifyOpInPlace(yield,
+                           [&] { yield->setOperand(0, mapping.lookup(m.q)); });
+  for (Operation &op :
+       llvm::make_early_inc_range(llvm::reverse(*qGen.getBody())))
+    if (isOpTriviallyDead(&op)) rewriter.eraseOp(&op);
+  Value weights = qGen.getResult(0);
 
-  // 2. The contractions and the scaled accumulation, at the matmul.
+  // 2. Build the contraction x * q into a zero f32 tile, at the matmul.
   rewriter.setInsertionPoint(mm);
   Value rhs = weights;
-  if (m.rhsSlice)
-    rhs = tensor::ExtractSliceOp::create(
-        rewriter, m.rhsSlice.getLoc(), m.rhsSlice.getType(), weights,
-        m.rhsSlice.getMixedOffsets(), m.rhsSlice.getMixedSizes(),
-        m.rhsSlice.getMixedStrides());
-  Value accIn = acc;
-  if (m.accSlice)
-    accIn = tensor::ExtractSliceOp::create(
-        rewriter, m.accSlice.getLoc(), acc, m.accSlice.getMixedOffsets(),
-        m.accSlice.getMixedSizes(), m.accSlice.getMixedStrides());
-  auto accTy = cast<RankedTensorType>(accIn.getType());
-  auto rhsTy = cast<RankedTensorType>(rhs.getType());
-  Value x = mm.getDpsInputs()[0];
-  auto matmul = [&](Value b, Value start) -> Value {
-    return linalg::MatmulOp::create(rewriter, loc, TypeRange{accTy},
-                                    ValueRange{x, b}, ValueRange{start},
-                                    mm->getAttrs())
-        .getResult(0);
-  };
-  Value bz;
-  if (zRow) {
-    Value empty = tensor::EmptyOp::create(rewriter, loc, rhsTy.getShape(), f16);
-    auto bcast = linalg::BroadcastOp::create(
-        rewriter, loc, zRow, empty, ArrayRef<int64_t>{(int64_t)m.kPos});
-    setTiles(bcast, rhsTy.getShape());
-    bz = bcast.getResult()[0];
+  if (m.rhsSlice) {
+    rewriter.modifyOpInPlace(
+        m.rhsSlice, [&] { m.rhsSlice.getSourceMutable().assign(weights); });
+    rhs = m.rhsSlice.getResult();
   }
+  Value accIn = mm.getDpsInits()[0];
+  auto accTy = cast<RankedTensorType>(accIn.getType());
   Value zeroEmpty = tensor::EmptyOp::create(
       rewriter, loc, tensor::getMixedSizes(rewriter, loc, accIn), f32);
   Value zero =
       arith::ConstantOp::create(rewriter, loc, rewriter.getF32FloatAttr(0));
   auto zeroFill = linalg::FillOp::create(rewriter, loc, zero, zeroEmpty);
   setTiles(zeroFill, tilesRef());
-  Value start = zeroFill.getResult(0);
-  if (bz) start = matmul(bz, start);
-  Value p = matmul(rhs, start);
+  Value p = linalg::MatmulOp::create(rewriter, loc, TypeRange{accTy},
+                                     ValueRange{mm.getDpsInputs()[0], rhs},
+                                     ValueRange{zeroFill.getResult(0)},
+                                     mm->getAttrs())
+                .getResult(0);
 
+  // 3. Build the epilogue acc + s * p (an fma), with s indexed by n.
   int64_t rank = accTy.getRank();
   AffineMap id = rewriter.getMultiDimIdentityMap(rank);
   AffineMap nMap = AffineMap::get(rank, 0, rewriter.getAffineDimExpr(m.nAcc));
@@ -487,19 +432,10 @@ void rewrite(RewriterBase &rewriter, Match &m) {
             math::FmaOp::create(b, l, args[1], args[0], args[2]).getResult());
       });
   setTiles(epilogue, tilesRef());
-  Value out = epilogue.getResult(0);
-  if (m.accInsert)
-    out = tensor::InsertSliceOp::create(
-        rewriter, m.accInsert.getLoc(), out, acc, m.accInsert.getMixedOffsets(),
-        m.accInsert.getMixedSizes(), m.accInsert.getMixedStrides());
 
-  // 3. Yield the new value and erase the old step.
-  Operation *step =
-      m.accInsert ? m.accInsert.getOperation() : mm.getOperation();
-  rewriter.replaceOp(step, out);
-  for (Operation &op :
-       llvm::make_early_inc_range(llvm::reverse(*loop.getBody())))
-    if (isOpTriviallyDead(&op)) rewriter.eraseOp(&op);
+  // 4. Replace the matmul, then erase the old weights.
+  rewriter.replaceOp(mm, epilogue.getResult(0));
+  rewriter.eraseOp(deq);
 }
 
 struct FactorDequantTiles final
@@ -511,7 +447,7 @@ struct FactorDequantTiles final
     getOperation()->walk([&](linalg::MatmulOp op) { matmuls.push_back(op); });
     IRRewriter rewriter(&getContext());
     for (linalg::MatmulOp mm : matmuls) {
-      FailureOr<Match> m = match(mm, foldZeroPoint);
+      FailureOr<Match> m = match(mm);
       if (succeeded(m)) rewrite(rewriter, *m);
     }
   }

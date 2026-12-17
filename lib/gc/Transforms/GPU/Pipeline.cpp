@@ -289,8 +289,7 @@ void populateGPUPipeline(OpPassManager &pm,
     pm.addNestedPass<func::FuncOp>(createTileAttention());
     pm.addNestedPass<func::FuncOp>(createTileParallel());
     if (pipelineOpts.factorDequant)
-      pm.addNestedPass<func::FuncOp>(createFactorDequantTiles(
-          {/*foldZeroPoint=*/pipelineOpts.factorDequantFoldZeroPoint}));
+      pm.addNestedPass<func::FuncOp>(createFactorDequantTiles());
     pm.addNestedPass<func::FuncOp>(createGuardEmptyTiles());
     pm.addNestedPass<func::FuncOp>(createSetKernelDepends());
   });

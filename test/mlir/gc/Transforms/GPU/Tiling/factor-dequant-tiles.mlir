@@ -1,8 +1,7 @@
 // RUN: gc-opt %s --split-input-file --factor-dequant-tiles | FileCheck %s
-// RUN: gc-opt %s --split-input-file --factor-dequant-tiles=fold-zero-point=false | FileCheck %s --check-prefix=NOFOLD
 
 // The K loop of a grouped matmul tile with u4 weights, one quantization group
-// (64) per K step: the scale and the zero point of the step only depend on n.
+// (64) per K step: the scale of the step only depends on n.
 // The f16 output is accumulated in f32, as tile-grouped-matmul produces it.
 
 #id3 = affine_map<(d0, d1, d2) -> (d0, d1, d2)>
@@ -30,27 +29,16 @@
 // CHECK:           %[[S32:.+]] = linalg.generic {indexing_maps = [#[[ID3]], #[[ID3]]], {{.*}}} ins(%[[SS]] : tensor<1x64x1xf16>) outs(%{{.+}} : tensor<1x64x1xf32>) attrs = {gc.tiling.wg_tile_sizes = array<i64: 1, 64, 1>}
 // CHECK:             arith.extf
 // CHECK:           %[[SROW:.+]] = tensor.collapse_shape %[[S32]] {{\[}}[0, 1, 2]] : tensor<1x64x1xf32> into tensor<64xf32>
-//                  -(1536 + z), likewise.
-// CHECK:           %[[ZN:.+]] = linalg.generic {indexing_maps = [#[[ID3]], #[[ID3]]], {{.*}}} ins(%[[ZS]] : tensor<1x64x1xi4>) outs(%{{.+}} : tensor<1x64x1xf16>)
-// CHECK:             arith.extui %{{.+}} : i4 to i32
-// CHECK:             arith.uitofp %{{.+}} : i32 to f16
-// CHECK:             arith.constant 1.536000e+03 : f16
-// CHECK:             arith.addf
-// CHECK:             arith.negf
-// CHECK:           %[[ZROW:.+]] = tensor.collapse_shape %[[ZN]] {{\[}}[0, 1, 2]] : tensor<1x64x1xf16> into tensor<64xf16>
-//                  The weights 1536 + w, from their bits.
-// CHECK:           %[[WB:.+]] = linalg.generic {{.*}} ins(%[[WS]] : tensor<1x64x64xi4>) outs(%{{.+}} : tensor<1x64x64xf16>) attrs = {gc.tiling.wg_tile_sizes = array<i64: 1, 64, 64>}
-// CHECK:             arith.extui %{{.+}} : i4 to i16
-// CHECK:             arith.constant 26112 : i16
-// CHECK:             arith.ori
-// CHECK:             arith.bitcast %{{.+}} : i16 to f16
-// CHECK:           %[[RHS:.+]] = tensor.extract_slice %[[WB]][0, 0, 0] [1, 64, 64] [1, 1, 1] : tensor<1x64x64xf16> to tensor<64x64xf16>
+//                  The weights w - z, without the scale.
+// CHECK:           %[[Q:.+]] = linalg.generic {{.*}} ins(%[[WS]], %[[SS]], %[[ZS]] : {{.*}}) outs(%{{.+}} : tensor<1x64x64xf16>) attrs = {gc.tiling.wg_tile_sizes = array<i64: 1, 64, 64>}
+// CHECK:             arith.subi
+// CHECK:             %[[QV:.+]] = arith.sitofp
+// CHECK-NEXT:        linalg.yield %[[QV]] : f16
+// CHECK:           %[[RHS:.+]] = tensor.extract_slice %[[Q]][0, 0, 0] [1, 64, 64] [1, 1, 1] : tensor<1x64x64xf16> to tensor<64x64xf16>
 // CHECK:           %[[ACCS:.+]] = tensor.extract_slice %[[ACC]][0, 0] [%[[ROWS]], 64] [1, 1] : tensor<?x64xf32> to tensor<?x64xf32>
-// CHECK:           %[[BZ:.+]] = linalg.broadcast ins(%[[ZROW]] : tensor<64xf16>) outs(%{{.+}} : tensor<64x64xf16>) dimensions = [1]  {gc.tiling.wg_tile_sizes = array<i64: 64, 64>}
 // CHECK:           %[[ZERO:.+]] = linalg.fill {gc.tiling.wg_tile_sizes = array<i64: 32, 64>} ins(%{{.+}} : f32) outs(%{{.+}} : tensor<?x64xf32>)
-// CHECK:           %[[START:.+]] = linalg.matmul {{.*}}gc.tiling.wg_tile_sizes = array<i64: 32, 64, 64>{{.*}} ins(%[[XS]], %[[BZ]] : tensor<?x64xf16>, tensor<64x64xf16>) outs(%[[ZERO]] : tensor<?x64xf32>)
-// CHECK:           %[[P:.+]] = linalg.matmul {{.*}} ins(%[[XS]], %[[RHS]] : tensor<?x64xf16>, tensor<64x64xf16>) outs(%[[START]] : tensor<?x64xf32>)
-// CHECK:           %[[NEW:.+]] = linalg.generic {indexing_maps = [#[[ID2]], #[[COL]], #[[ID2]]], {{.*}}} ins(%[[P]], %[[SROW]] : tensor<?x64xf32>, tensor<64xf32>) outs(%[[ACCS]] : tensor<?x64xf32>) attrs = {gc.tiling.wg_tile_sizes = array<i64: 32, 64>}
+// CHECK-NEXT:      %[[P:.+]] = linalg.matmul {{.*}}gc.tiling.wg_tile_sizes = array<i64: 32, 64, 64>{{.*}} ins(%[[XS]], %[[RHS]] : tensor<?x64xf16>, tensor<64x64xf16>) outs(%[[ZERO]] : tensor<?x64xf32>)
+// CHECK-NEXT:      %[[NEW:.+]] = linalg.generic {indexing_maps = [#[[ID2]], #[[COL]], #[[ID2]]], {{.*}}} ins(%[[P]], %[[SROW]] : tensor<?x64xf32>, tensor<64xf32>) outs(%[[ACCS]] : tensor<?x64xf32>) attrs = {gc.tiling.wg_tile_sizes = array<i64: 32, 64>}
 // CHECK:             math.fma
 // CHECK:           %[[INS:.+]] = tensor.insert_slice %[[NEW]] into %[[ACC]]
 // CHECK:           scf.yield %[[INS]] : tensor<?x64xf32>
@@ -58,21 +46,6 @@
 // CHECK:         %[[RES:.+]] = linalg.generic {{.*}} ins(%[[LOOP]] : tensor<?x64xf32>) outs(%{{.+}} : tensor<?x64xf16>)
 // CHECK:           arith.truncf
 // CHECK:         return %[[RES]]
-
-// NOFOLD-LABEL: func.func @dequant_k_loop
-// NOFOLD:         scf.for
-// NOFOLD:           %[[SROW:.+]] = tensor.collapse_shape %{{.+}} {{\[}}[0, 1, 2]] : tensor<1x64x1xf32> into tensor<64xf32>
-//                   The weights w - z, without the scale.
-// NOFOLD:           %[[Q:.+]] = linalg.generic
-// NOFOLD:             arith.subi
-// NOFOLD:             %[[QV:.+]] = arith.sitofp
-// NOFOLD-NEXT:        linalg.yield %[[QV]] : f16
-// NOFOLD:           %[[RHS:.+]] = tensor.extract_slice %[[Q]]
-// NOFOLD-NOT:       linalg.broadcast
-// NOFOLD:           %[[ZERO:.+]] = linalg.fill
-// NOFOLD-NEXT:      %[[P:.+]] = linalg.matmul {{.*}} ins(%{{.+}}, %[[RHS]] : tensor<?x64xf16>, tensor<64x64xf16>) outs(%[[ZERO]] : tensor<?x64xf32>)
-// NOFOLD-NEXT:      linalg.generic {{.*}} ins(%[[P]], %[[SROW]] : tensor<?x64xf32>, tensor<64xf32>)
-// NOFOLD:             math.fma
 func.func @dequant_k_loop(%x: tensor<?x2048xf16>, %w: tensor<256x512x2048xi4>,
                           %s: tensor<256x512x32xf16>, %z: tensor<256x512x32xi4>,
                           %out: tensor<?x64xf16>, %rows: index, %row0: index,
@@ -140,8 +113,6 @@ func.func @dequant_k_loop(%x: tensor<?x2048xf16>, %w: tensor<256x512x2048xi4>,
 // CHECK:           arith.mulf
 // CHECK:           linalg.matmul
 // CHECK-NOT:       math.fma
-// NOFOLD-LABEL: func.func @two_groups_per_step
-// NOFOLD-NOT:     math.fma
 func.func @two_groups_per_step(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
                                %s: tensor<512x32xf16>, %init: tensor<32x64xf32>,
                                %n0: index) -> tensor<32x64xf32> {
@@ -172,7 +143,7 @@ func.func @two_groups_per_step(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
 // -----
 
 // Two-dimensional weights without a zero point, accumulated directly into the
-// iter_arg: the scale is applied after the matmul; nothing to fold.
+// iter_arg: the scale is applied after the matmul.
 
 #lhs = affine_map<(d0, d1, d2) -> (d0, d2)>
 #rhs = affine_map<(d0, d1, d2) -> (d1, d2)>
@@ -189,8 +160,6 @@ func.func @two_groups_per_step(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
 // CHECK:           scf.yield %[[NEW]] : tensor<32x64xf32>
 // CHECK-NOT:     arith.truncf
 // CHECK:         return %[[LOOP]]
-// NOFOLD-LABEL: func.func @no_zero_point
-// NOFOLD:         math.fma
 func.func @no_zero_point(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
                            %s: tensor<512x32xf16>, %init: tensor<32x64xf32>,
                            %n0: index) -> tensor<32x64xf32> {
@@ -232,8 +201,6 @@ func.func @no_zero_point(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
 // CHECK:           arith.mulf
 // CHECK:           linalg.matmul
 // CHECK-NOT:       math.fma
-// NOFOLD-LABEL: func.func @f16_accumulator
-// NOFOLD-NOT:     math.fma
 func.func @f16_accumulator(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
                            %s: tensor<512x32xf16>, %init: tensor<32x64xf16>,
                            %n0: index) -> tensor<32x64xf16> {
@@ -259,4 +226,36 @@ func.func @f16_accumulator(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
     scf.yield %mm : tensor<32x64xf16>
   }
   return %res : tensor<32x64xf16>
+}
+
+// -----
+
+// The rewrite does not need a K loop: a single step into any f32 init is
+// rewritten as well.
+
+#lhs = affine_map<(d0, d1, d2) -> (d0, d2)>
+#rhs = affine_map<(d0, d1, d2) -> (d1, d2)>
+#out = affine_map<(d0, d1, d2) -> (d0, d1)>
+
+// CHECK-LABEL: func.func @no_loop
+// CHECK-SAME:    %[[INIT:[^:]+]]: tensor<32x64xf32>
+// CHECK:         %[[SROW:.+]] = tensor.collapse_shape %{{.+}} {{\[}}[0, 1]] : tensor<64x1xf32> into tensor<64xf32>
+// CHECK:         %[[P:.+]] = linalg.matmul
+// CHECK:         %[[NEW:.+]] = linalg.generic {{.*}} ins(%[[P]], %[[SROW]] : tensor<32x64xf32>, tensor<64xf32>) outs(%[[INIT]] : tensor<32x64xf32>)
+// CHECK:           math.fma
+// CHECK:         return %[[NEW]]
+func.func @no_loop(%x: tensor<32x64xf16>, %w: tensor<64x64xi4>,
+                   %s: tensor<64x1xf16>, %init: tensor<32x64xf32>) -> tensor<32x64xf32> {
+  %empty = tensor.empty() : tensor<64x64xf16>
+  %deq = linalg.generic {indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, 0)>, affine_map<(d0, d1) -> (d0, d1)>], iterator_types = ["parallel", "parallel"]}
+      ins(%w, %s : tensor<64x64xi4>, tensor<64x1xf16>) outs(%empty : tensor<64x64xf16>) {
+  ^bb0(%in: i4, %sc: f16, %o: f16):
+    %0 = arith.extui %in : i4 to i32
+    %1 = arith.uitofp %0 : i32 to f16
+    %2 = arith.mulf %1, %sc : f16
+    linalg.yield %2 : f16
+  } -> tensor<64x64xf16>
+  %mm = linalg.matmul indexing_maps = [#lhs, #rhs, #out]
+      ins(%x, %deq : tensor<32x64xf16>, tensor<64x64xf16>) outs(%init : tensor<32x64xf32>) -> tensor<32x64xf32>
+  return %mm : tensor<32x64xf32>
 }

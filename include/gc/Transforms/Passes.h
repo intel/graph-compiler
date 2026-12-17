@@ -43,25 +43,16 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
       llvm::cl::init(true)};
   Option<bool> factorDequant{
       *this, "factor-dequant",
-      llvm::cl::desc("Apply dequantization scales and zero points per output "
-                     "(the factor-dequant-tiles pass). Changes the rounding."),
+      llvm::cl::desc("Apply dequantization scales per output (the "
+                     "factor-dequant-tiles pass)."),
       llvm::cl::init(true)};
-  // Off by default: the fold reads the zero points as one row of i4 values,
-  // and SetLayouts leaves an xegpu.convert_layout of that row that does not
-  // legalize. With that worked around, the fold was not faster.
-  Option<bool> factorDequantFoldZeroPoint{
-      *this, "factor-dequant-fold-zero-point",
-      llvm::cl::desc("In factor-dequant-tiles, fold the zero point into the "
-                     "contraction start value (f16 magic number)."),
-      llvm::cl::init(false)};
 
   // Add options that affect the compilation result. They are used as a salt for
   // the file cache key calculations.
   // IMPORTANT: All new options must be added here!
   void addCacheKeyOpts(llvm::SmallVectorImpl<llvm::StringRef> &opts) const {
     opts.append({arch, igcCmdOptions, enableAttentionPrefetch ? "1" : "0",
-                 wait ? "1" : "0", factorDequant ? "1" : "0",
-                 factorDequantFoldZeroPoint ? "1" : "0"});
+                 wait ? "1" : "0", factorDequant ? "1" : "0"});
   }
 
   // The following options do not impact the compilation result
