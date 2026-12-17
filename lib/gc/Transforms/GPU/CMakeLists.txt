@@ -12,6 +12,7 @@ gc_add_mlir_library(
   Tiling/TileAttention.cpp
   Tiling/TileParallel.cpp
   Tiling/GuardEmptyTiles.cpp
+  Tiling/FactorDequantTiles.cpp
   Tiling/SetKernelDepends.cpp
   Padding/ApplyPaddingLevel.cpp
   Padding/TensorMaskingOpInterface.cpp
