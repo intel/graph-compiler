@@ -30,6 +30,11 @@ def GpuDeviceProps : Pass<"gpu-dev-props", "ModuleOp"> {
     ];
 }
 
+def FuseRoutedReduction : Pass<"fuse-routed-reduction", "ModuleOp"> {
+  let summary = "Fuse a grouped projection's weighted row gather and reduction.";
+  let dependentDialects = ["gpu::GPUDialect", "scf::SCFDialect", "memref::MemRefDialect"];
+}
+
 def TensorConcatToLinalg : Pass<"tensor-concat-to-linalg", "func::FuncOp"> {
   let summary = "Convert tensor.concat to linalg operations.";
   let description = [{
