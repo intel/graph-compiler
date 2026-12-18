@@ -99,28 +99,28 @@
 
 namespace mlir::gc {
 namespace {
-struct Backend {
-  GpuBackend kind;
+struct TargetPipeline {
+  CompileTarget target;
   void (*populatePipeline)(OpPassManager &, const GPUPipelineOptions &);
   void (*registerDialects)(DialectRegistry &);
 };
 
-#if GC_ENABLE_SPIRV
-constexpr Backend backends[] = {
-#if GC_ENABLE_IGC
-    {GpuBackend::XeGPU, populateXeGPUPipeline, registerXeGPUDialects},
+#if GC_ENABLE_GENERIC_SPIRV
+constexpr TargetPipeline targetPipelines[] = {
+#if GC_ENABLE_XEGPU
+    {CompileTarget::XeGPU, populateXeGPUPipeline, registerXeGPUDialects},
 #endif
-#if GC_ENABLE_SPIRV
-    {GpuBackend::SPIRV, populateSPIRVPipeline, registerSPIRVDialects},
+#if GC_ENABLE_GENERIC_SPIRV
+    {CompileTarget::GenericSPIRV, populateSPIRVPipeline, registerSPIRVDialects},
 #endif
-    {GpuBackend::Default, nullptr, nullptr},
+    {CompileTarget::Default, nullptr, nullptr},
 };
 #endif
 } // namespace
 
 DialectRegistry &getDialectRegistry() {
   static mlir::DialectRegistry registry = []() {
-#if !GC_ENABLE_IGC
+#if !GC_ENABLE_XEGPU
     registerDecomposition();
     registerTensorConcatToLinalg();
     registerGpuToGcGpu();
@@ -190,15 +190,15 @@ DialectRegistry &getDialectRegistry() {
     mlir::gpu::registerOffloadingLLVMTranslationInterfaceExternalModels(
         registry);
 
-#if GC_ENABLE_SPIRV
-    for (const auto &backend : backends) {
-      if (backend.registerDialects) backend.registerDialects(registry);
-      if (!backend.populatePipeline) continue;
+#if GC_ENABLE_GENERIC_SPIRV
+    for (const auto &pipeline : targetPipelines) {
+      if (pipeline.registerDialects) pipeline.registerDialects(registry);
+      if (!pipeline.populatePipeline) continue;
       OpPassManager pm;
-      backend.populatePipeline(pm, GPUPipelineOptions());
+      pipeline.populatePipeline(pm, GPUPipelineOptions());
       pm.getDependentDialects(registry);
     }
-#elif GC_ENABLE_IGC
+#elif GC_ENABLE_XEGPU
     registerXeGPUDialects(registry);
     OpPassManager pm;
     populateXeGPUPipeline(pm, GPUPipelineOptions());
@@ -214,16 +214,17 @@ DialectRegistry &getDialectRegistry() {
 
 LogicalResult populateGPUPipeline(OpPassManager &pm,
                                   const GPUPipelineOptions &options) {
-#if GC_ENABLE_SPIRV
-  auto backend = llvm::find_if(backends, [&](const Backend &entry) {
-    return options.backend == GpuBackend::Default ||
-           entry.kind == options.backend;
-  });
-  if (backend == std::end(backends) || !backend->populatePipeline)
+#if GC_ENABLE_GENERIC_SPIRV
+  auto pipeline =
+      llvm::find_if(targetPipelines, [&](const TargetPipeline &entry) {
+        return options.target == CompileTarget::Default ||
+               entry.target == options.target;
+      });
+  if (pipeline == std::end(targetPipelines) || !pipeline->populatePipeline)
     return failure();
-  backend->populatePipeline(pm, options);
+  pipeline->populatePipeline(pm, options);
   return success();
-#elif GC_ENABLE_IGC
+#elif GC_ENABLE_XEGPU
   populateXeGPUPipeline(pm, options);
   return success();
 #else
@@ -232,7 +233,7 @@ LogicalResult populateGPUPipeline(OpPassManager &pm,
 }
 
 void registerGPUPipeline() {
-#if GC_ENABLE_SPIRV || !GC_ENABLE_IGC
+#if GC_ENABLE_GENERIC_SPIRV || !GC_ENABLE_XEGPU
   registerPassPipeline(
       "gc-gpu-pipeline", "Graph Compiler GPU pipeline",
       [](OpPassManager &pm, StringRef arguments,
@@ -240,7 +241,7 @@ void registerGPUPipeline() {
         GPUPipelineOptions options;
         if (failed(options.parseFromString(arguments))) return failure();
         if (failed(populateGPUPipeline(pm, options)))
-          return reportError("Requested GPU backend is disabled");
+          return reportError("Requested GPU lowering target is disabled");
         return success();
       },
       [](function_ref<void(const detail::PassOptions &)> walkOptions) {

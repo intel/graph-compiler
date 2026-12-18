@@ -113,7 +113,7 @@ func.func @entry(%a: memref<2x3xf32>, %b: memref<3x2xf32>, %out: memref<2x2xf32>
       runtime.expectMath = ir == elementwise;
       unsigned expectedKernels = ir == elementwise ? 1 : 2;
       gc::gpu::CompileOptions options;
-      options.backend = ::gc::gpu::GpuBackend::SPIRV;
+      options.target = ::gc::gpu::CompileTarget::GenericSPIRV;
       options.wait = wait;
       auto program = gc::gpu::GpuCompiler::get()
                          .compile<RecordingRuntime>(ir, options)
@@ -139,7 +139,7 @@ func.func @entry(%a: memref<2x3xf32>, %b: memref<3x2xf32>, %out: memref<2x2xf32>
           runtime.waits != runtime.launches + runtime.copies ||
           runtime.allocations != runtime.frees)
         return 1;
-#if !GC_ENABLE_IGC
+#if !GC_ENABLE_XEGPU
       for (auto dialect : runtime.context.getAvailableDialects())
         if (dialect == "xegpu" || dialect == "xevm") return 1;
 #endif

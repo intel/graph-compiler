@@ -22,7 +22,7 @@
 #include <utility>
 #include <vector>
 
-#include "gc/GpuBackend.h"
+#include "gc/CompileTarget.h"
 #include "gc/Runtime/GpuRuntime.h"
 
 namespace mlir {
@@ -35,7 +35,7 @@ struct JitEngine;
 
 namespace gpu {
 struct Program;
-using GpuBackend = mlir::gc::GpuBackend;
+using CompileTarget = mlir::gc::CompileTarget;
 using FutureProgram = std::shared_future<std::shared_ptr<Program>>;
 
 struct CompileOptions {
@@ -44,8 +44,8 @@ struct CompileOptions {
   CompileOptions(const std::string &arch) : arch(arch) {}
   std::string arch;
   std::string igcOpts;
-#if GC_ENABLE_SPIRV
-  GpuBackend backend{GpuBackend::Default};
+#if GC_ENABLE_GENERIC_SPIRV
+  CompileTarget target{CompileTarget::Default};
 #endif
   bool wait{true};
   bool dump{false};

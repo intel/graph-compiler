@@ -25,12 +25,12 @@ include(CMakeDependentOption)
 include(CMakePackageConfigHelpers)
 
 # ########################### Build options ####################################
-option(GC_ENABLE_IGC "Build the Intel XeGPU/XeVM code generation backend" ON)
+option(GC_ENABLE_XEGPU "Build the XeGPU/XeVM code generation target" ON)
 option(GC_ENABLE_TEST "Build the tests" ON)
 option(GC_ENABLE_TOOLS "Build the tools" ON)
 option(GC_ENABLE_OPT "Build gc-opt" ${GC_ENABLE_TOOLS})
 option(GC_ENABLE_ZE "Build Level Zero GPU runtime" ON)
-option(GC_ENABLE_SPIRV "Build the portable SPIR-V GPU backend" OFF)
+option(GC_ENABLE_GENERIC_SPIRV "Build the generic SPIR-V GPU lowering target" OFF)
 cmake_dependent_option(GC_ENABLE_PYTHON_BINDINGS "Build Python bindings" ON
                        "GC_ENABLE_ZE" OFF)
 option(GC_DYLINK "Link dynamic libraries of LLVM and MLIR" OFF)
@@ -100,9 +100,10 @@ endif()
 # All common options, includes etc. are added to this interface target.
 add_library(GcInterface INTERFACE)
 target_compile_features(GcInterface INTERFACE cxx_std_17)
-target_compile_definitions(GcInterface
-                           INTERFACE GC_ENABLE_IGC=$<BOOL:${GC_ENABLE_IGC}>
-                                     GC_ENABLE_SPIRV=$<BOOL:${GC_ENABLE_SPIRV}>)
+target_compile_definitions(
+  GcInterface
+  INTERFACE GC_ENABLE_XEGPU=$<BOOL:${GC_ENABLE_XEGPU}>
+            GC_ENABLE_GENERIC_SPIRV=$<BOOL:${GC_ENABLE_GENERIC_SPIRV}>)
 target_include_directories(
   GcInterface
   INTERFACE $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>

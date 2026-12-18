@@ -23,7 +23,7 @@
 #include <mlir/Dialect/GPU/IR/GPUDialect.h>
 #include <mlir/Dialect/Linalg/IR/Linalg.h>
 #include <mlir/Dialect/SCF/IR/SCF.h>
-#if GC_ENABLE_IGC
+#if GC_ENABLE_XEGPU
 #include <mlir/Dialect/XeGPU/uArch/uArchCommon.h>
 #endif
 #include <mlir/IR/BuiltinOps.h>

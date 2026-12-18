@@ -1,7 +1,7 @@
 include_guard()
 
 macro(gc_set_mlir_link_components VAR)
-  if(GC_DYLINK AND GC_ENABLE_IGC)
+  if(GC_DYLINK AND GC_ENABLE_XEGPU)
     set(${VAR} MLIR)
   else()
     set(${VAR} ${ARGN})

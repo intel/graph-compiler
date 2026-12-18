@@ -33,11 +33,13 @@ pytest python/test/test_torch.py -v -s
 ./build/bin/gc-opt --gpu-dev-props='arch=bmg' --gc-gpu-pipeline='dump' linalg_on_tensors.mlir
 ```
 
-## Portable SPIR-V backend
+## Generic SPIR-V lowering target
 
-Set `-DGC_ENABLE_SPIRV=ON` to build the portable SPIR-V backend. Set
-`-DGC_ENABLE_IGC=OFF` to omit the XeGPU backend. Select SPIR-V with
-`CompileOptions::backend = GpuBackend::SPIRV` or
-`--gc-gpu-pipeline='backend=spirv'`. It supports static shapes and requires a
-runtime that accepts OpenCL SPIR-V. The Level Zero runtime recognizes SPIR-V
-binaries automatically.
+SPIR-V is the Standard Portable Intermediate Representation, a Khronos binary
+language for GPU shader stages and compute kernels. Set
+`-DGC_ENABLE_GENERIC_SPIRV=ON` to build this target. Set `-DGC_ENABLE_XEGPU=OFF`
+to omit the XeGPU target. Select it with
+`CompileOptions::target = CompileTarget::GenericSPIRV` or
+`--gc-gpu-pipeline='target=generic-spirv'`. It supports static shapes and
+requires a runtime that accepts OpenCL SPIR-V. The Level Zero runtime recognizes
+SPIR-V binaries automatically.

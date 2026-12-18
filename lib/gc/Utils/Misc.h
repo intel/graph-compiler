@@ -15,13 +15,13 @@
 
 #include <llvm/ADT/StringRef.h>
 
-#if GC_ENABLE_IGC
+#if GC_ENABLE_XEGPU
 #include <mlir/Target/LLVM/XeVM/Utils.h>
 #endif
 
 #include "gc/Utils/Log.h"
 
-#if GC_ENABLE_IGC
+#if GC_ENABLE_XEGPU
 template <typename T, typename = void>
 struct HasGpuCompilerInfo : std::false_type {};
 template <typename T>

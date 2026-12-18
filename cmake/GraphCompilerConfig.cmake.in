@@ -1,7 +1,7 @@
 @PACKAGE_INIT@
 
-set(GraphCompiler_ENABLE_IGC @GC_ENABLE_IGC@)
-set(GraphCompiler_ENABLE_SPIRV @GC_ENABLE_SPIRV@)
+set(GraphCompiler_ENABLE_XEGPU @GC_ENABLE_XEGPU@)
+set(GraphCompiler_ENABLE_GENERIC_SPIRV @GC_ENABLE_GENERIC_SPIRV@)
 
 include(CMakeFindDependencyMacro)
 

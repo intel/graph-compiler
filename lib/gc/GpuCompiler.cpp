@@ -53,7 +53,7 @@ struct GpuCompiler::Impl {
     mlir::gc::GPUPipelineOptions pipelineOpts;
     pipelineOpts.enableAttentionPrefetch = true;
     mlir::PassManager pm(ctx.get());
-#if GC_ENABLE_SPIRV || !GC_ENABLE_IGC
+#if GC_ENABLE_GENERIC_SPIRV || !GC_ENABLE_XEGPU
     if (mlir::succeeded(mlir::gc::populateGPUPipeline(pm, pipelineOpts))) {
       mlir::DialectRegistry deps;
       pm.getDependentDialects(deps);
@@ -110,8 +110,8 @@ private:
                               const Options &o) {
     p.arch = o.arch;
     p.igcCmdOptions = o.igcOpts;
-#if GC_ENABLE_SPIRV
-    p.backend = o.backend;
+#if GC_ENABLE_GENERIC_SPIRV
+    p.target = o.target;
 #endif
     p.wait = o.wait;
   }
@@ -153,9 +153,9 @@ private:
       llvm::raw_string_ostream dumpStream(dump);
       if (dumpMode > 1) pipelineOpts.dumpStream = &dumpStream;
       mlir::PassManager pm(mod->getContext());
-#if GC_ENABLE_SPIRV || !GC_ENABLE_IGC
+#if GC_ENABLE_GENERIC_SPIRV || !GC_ENABLE_XEGPU
       if (mlir::failed(mlir::gc::populateGPUPipeline(pm, pipelineOpts))) {
-        gcLogE("Requested GPU backend is disabled.");
+        gcLogE("Requested GPU lowering target is disabled.");
         return;
       }
 #else

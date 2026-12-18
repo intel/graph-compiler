@@ -24,12 +24,12 @@ gc_add_mlir_library(
   GcGpuCommonPasses
   GcInterface)
 
-if(GC_ENABLE_SPIRV)
+if(GC_ENABLE_GENERIC_SPIRV)
   add_subdirectory(Portable)
   target_link_libraries(GcGpuPipeline PUBLIC GcGpuPortablePasses)
 endif()
 
-if(NOT GC_ENABLE_IGC)
+if(NOT GC_ENABLE_XEGPU)
   return()
 endif()
 

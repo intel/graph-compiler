@@ -3,5 +3,5 @@
 #pragma once
 
 namespace mlir::gc {
-enum class GpuBackend { Default, XeGPU, SPIRV };
+enum class CompileTarget { Default, XeGPU, GenericSPIRV };
 } // namespace mlir::gc
