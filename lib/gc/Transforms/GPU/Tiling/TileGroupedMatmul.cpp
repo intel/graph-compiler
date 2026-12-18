@@ -56,6 +56,22 @@ struct TileGroupedMatmul final
     using GMM = linalgx::GroupedMatmulOp;
     tg.tiles[GMM::kExpertDim] = 1;
     tg.sgTiles[GMM::kExpertDim] = 1;
+    // Subgroups split along a dim recompute the fused producer of the operand
+    // that does not depend on it. When only the weights are computed (e.g.
+    // dequantized), give each subgroup the whole M tile, so that it computes
+    // only its own columns of the weights. The N split stays as searched.
+    auto gmm = cast<GMM>(tg.op.getOperation());
+    if (tg.tiles[GMM::kMDim] && isComputed(gmm.getWeights()) &&
+        !isComputed(gmm.getLhs()))
+      tg.sgTiles[GMM::kMDim] = tg.tiles[GMM::kMDim];
+  }
+
+  // The value is produced by a fusible elementwise op that does more than
+  // copy or broadcast its inputs.
+  static bool isComputed(Value v) {
+    auto generic = v.getDefiningOp<linalg::GenericOp>();
+    return generic && isParallel(generic) &&
+           !isa<linalg::YieldOp>(generic.getBody()->front());
   }
 
   void computeSgTiles(Target &tg) override {

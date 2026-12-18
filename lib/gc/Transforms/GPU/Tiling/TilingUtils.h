@@ -250,12 +250,15 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
       uarch->getInstruction(
           xegpu::uArch::InstructionKind::Subgroup2DBlockLoad));
   assert(load);
-  SmallVector<std::pair<Value, unsigned>> worklist{{input, inputDim}};
-  llvm::SmallDenseSet<std::pair<Value, unsigned>, 16> visited;
+  // `row`: the value is broadcast along a loop of a producer (e.g. a zero point
+  // per group), so a tile of it is a row.
+  using Item = std::tuple<Value, unsigned, unsigned>; // (value, dim, row)
+  SmallVector<Item> worklist{{input, inputDim, false}};
+  llvm::SmallDenseSet<Item, 16> visited;
   size_t width = 1;
   while (!worklist.empty()) {
-    auto [value, dim] = worklist.pop_back_val();
-    if (!visited.insert({value, dim}).second) continue;
+    auto [value, dim, row] = worklist.pop_back_val();
+    if (!visited.insert({value, dim, row}).second) continue;
     auto type = dyn_cast<RankedTensorType>(value.getType());
     if (!type) continue;
     Operation *def = value.getDefiningOp();
@@ -266,19 +269,19 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
         if (dropped[sourceDim]) continue;
         if (resultDim++ == dim) {
           if (getConstantIntValue(slice.getMixedStrides()[sourceDim]) == 1)
-            worklist.emplace_back(slice.getSource(), sourceDim);
+            worklist.emplace_back(slice.getSource(), sourceDim, row);
           break;
         }
       }
       continue;
     }
     if (auto cast = dyn_cast_if_present<tensor::CastOp>(def)) {
-      worklist.emplace_back(cast.getSource(), dim);
+      worklist.emplace_back(cast.getSource(), dim, row);
       continue;
     }
     if (auto collapse = dyn_cast_if_present<tensor::CollapseShapeOp>(def)) {
       for (auto sourceDim : collapse.getReassociationIndices()[dim])
-        worklist.emplace_back(collapse.getSrc(), sourceDim);
+        worklist.emplace_back(collapse.getSrc(), sourceDim, row);
       continue;
     }
     if (auto expand = dyn_cast_if_present<tensor::ExpandShapeOp>(def)) {
@@ -288,7 +291,7 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
         if (pos != group.end() &&
             llvm::all_of(llvm::make_range(std::next(pos), group.end()),
                          [&](int64_t d) { return type.getDimSize(d) == 1; }))
-          worklist.emplace_back(expand.getSrc(), sourceDim);
+          worklist.emplace_back(expand.getSrc(), sourceDim, row);
       }
       continue;
     }
@@ -300,12 +303,23 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
       if (!iterDim) continue;
       for (OpOperand *operand : producer.getDpsInputOperands()) {
         auto map = producer.getMatchingIndexingMap(operand);
+        bool bcast = llvm::any_of(llvm::seq(map.getNumDims()), [&](unsigned d) {
+          return !map.getResultPosition(getAffineDimExpr(d, map.getContext()));
+        });
         for (auto [sourceDim, expr] : llvm::enumerate(map.getResults()))
-          if (expr == iterDim) worklist.emplace_back(operand->get(), sourceDim);
+          if (expr == iterDim)
+            worklist.emplace_back(operand->get(), sourceDim, row || bcast);
       }
       continue;
     }
-    width = std::lcm(width, getNarrowInputLoadWidth(value, dim, load));
+    size_t w = getNarrowInputLoadWidth(value, dim, load);
+    // A row of sub-byte elements is read with a 1-D block read, one byte per
+    // lane, instead of a 2D block load.
+    if (row && w > 1 && type.getElementType().getIntOrFloatBitWidth() < 8)
+      w = std::min<size_t>(w,
+                           uarch->getSubgroupSize() * 8 /
+                               type.getElementType().getIntOrFloatBitWidth());
+    width = std::lcm(width, w);
   }
   return width;
 }
