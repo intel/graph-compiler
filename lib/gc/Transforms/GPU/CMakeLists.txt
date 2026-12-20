@@ -1,7 +1,6 @@
 get_property(GC_PASS_LIBS GLOBAL PROPERTY GC_PASS_LIBS)
 get_property(GC_DIALECT_LIBS GLOBAL PROPERTY GC_DIALECT_LIBS)
-gc_add_mlir_library(
-  GcGpuPasses
+set(gpu_pass_sources
   Pipeline.cpp
   Preprocess/GpuDeviceProps.cpp
   Preprocess/TensorConcatToLinalg.cpp
@@ -32,7 +31,14 @@ gc_add_mlir_library(
   XeGPU/Attention/SetAttentionPrefetch.cpp
   XeGPU/Attention/SetAttentionLayouts.cpp
   Host/MemrefCopyToGpuMemcpy.cpp
-  Host/GpuToGcGpu.cpp
+  Host/GpuToGcGpu.cpp)
+if(GC_ENABLE_OCL)
+  list(APPEND gpu_pass_sources Portable/Preprocessing.cpp
+       Portable/OclSource.cpp)
+endif()
+gc_add_mlir_library(
+  GcGpuPasses
+  ${gpu_pass_sources}
   DEPENDS
   GraphCompilerPassIncGen
   GcTensorMaskingOpInterfaceIncGen
