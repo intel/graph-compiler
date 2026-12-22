@@ -151,6 +151,7 @@ struct SetAttentionPrefetch final
       // no-op, cheaper than an scf.if on every iteration).
       // e.g. iterations 0, 64, 128, 192 prefetch 64, 128, 192, 192.
       builder.setInsertionPointToStart(forOp.getBody());
+
       Value nextIV = arith::AddIOp::create(builder, loc, loopIV, loopStep);
       nextIV = arith::MinUIOp::create(builder, loc, nextIV, lastIV);
 
