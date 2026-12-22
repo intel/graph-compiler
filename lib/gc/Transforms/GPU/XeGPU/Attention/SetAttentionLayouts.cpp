@@ -158,12 +158,21 @@ static LogicalResult setPrefetchLayout(xegpu::PrefetchNdOp prefetch) {
 
   ArrayRef<int64_t> shape = tdescTy.getShape();
 
-  SmallVector<int32_t> sgLayout = {2, 4};
+  // Split the tile by rows across the 8 subgroups, and prefetch each subgroup's
+  // rows in blocks 64 bytes wide (one cache line per row): for a 64x64 f16
+  // tile, sg_data = [8, 64] and inst_data = [8, 32]. Narrower blocks (e.g. a
+  // [2, 4] x [32, 16] split, 32 bytes per row) prefetch the same data with
+  // twice the requests and are slower.
+  SmallVector<int32_t> sgLayout = {8, 1};
   auto sgData = gc::attention::computeSgData(shape, sgLayout);
   if (failed(sgData)) return failure();
 
-  // inst_data = sg_data for prefetch operations.
-  SmallVector<int32_t> instData = *sgData;
+  int64_t elemBytes = tdescTy.getElementTypeBitWidth() / 8;
+  if (elemBytes == 0) return failure();
+  int32_t instCols =
+      std::min<int32_t>((*sgData)[1], static_cast<int32_t>(64 / elemBytes));
+  if ((*sgData)[1] % instCols != 0) return failure();
+  SmallVector<int32_t> instData = {(*sgData)[0], instCols};
   prefetch.setLayoutAttr(
       gc::attention::makeLayout(ctx, sgLayout, *sgData, instData));
   return success();

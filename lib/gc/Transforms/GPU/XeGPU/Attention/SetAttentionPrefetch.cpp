@@ -112,8 +112,20 @@ struct SetAttentionPrefetch final
 
       OpBuilder builder(forOp.getContext());
 
+      // The tiles are prefetched through the descriptors of the loads, which
+      // have a static shape and may have no boundary check. So only tiles that
+      // the loop itself loads are prefetched: the tile of iteration `lb` only
+      // if the loop runs, and the tile of `iv + step` only if `iv` is not the
+      // last iteration (the last iteration prefetches its own tile again).
+      // Prefetching past the end of the buffer faults the device.
+
       // === Pre-loop prefetches (for the first iteration) ===
       builder.setInsertionPoint(forOp);
+      Value loopUB = forOp.getUpperBound();
+      Value runs = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::slt,
+                                         loopLB, loopUB);
+      auto ifOp = scf::IfOp::create(builder, loc, runs, /*withElse=*/false);
+      builder.setInsertionPointToStart(ifOp.thenBlock());
       for (auto *info : ivLoads) {
         Value prefetchDesc =
             cloneDepsWithNewIV(builder, info->deps, loopIV, loopLB);
@@ -121,9 +133,17 @@ struct SetAttentionPrefetch final
       }
 
       // === In-loop prefetches (for the next iteration) ===
+      // lastIV = lb + ((ub - lb - 1) / step) * step, the IV of the last
+      // iteration; it is computed in the loop, where ub > lb.
       builder.setInsertionPointToStart(forOp.getBody());
-
+      Value one = arith::ConstantIndexOp::create(builder, loc, 1);
+      Value span = arith::SubIOp::create(builder, loc, loopUB, loopLB);
+      span = arith::SubIOp::create(builder, loc, span, one);
+      Value lastIV = arith::DivUIOp::create(builder, loc, span, loopStep);
+      lastIV = arith::MulIOp::create(builder, loc, lastIV, loopStep);
+      lastIV = arith::AddIOp::create(builder, loc, lastIV, loopLB);
       Value nextIV = arith::AddIOp::create(builder, loc, loopIV, loopStep);
+      nextIV = arith::MinUIOp::create(builder, loc, nextIV, lastIV);
 
       for (auto *info : ivLoads) {
         Value prefetchDesc =
