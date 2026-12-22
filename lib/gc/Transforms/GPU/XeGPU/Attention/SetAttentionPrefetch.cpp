@@ -122,8 +122,8 @@ struct SetAttentionPrefetch final
       // === Pre-loop prefetches (for the first iteration) ===
       builder.setInsertionPoint(forOp);
       Value loopUB = forOp.getUpperBound();
-      Value runs = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::slt,
-                                         loopLB, loopUB);
+      Value runs = arith::CmpIOp::create(
+          builder, loc, arith::CmpIPredicate::slt, loopLB, loopUB);
       auto ifOp = scf::IfOp::create(builder, loc, runs, /*withElse=*/false);
       builder.setInsertionPointToStart(ifOp.thenBlock());
       for (auto *info : ivLoads) {
