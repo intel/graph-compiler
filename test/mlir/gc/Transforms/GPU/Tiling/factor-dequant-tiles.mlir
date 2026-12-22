@@ -1,4 +1,5 @@
-// RUN: gc-opt %s --split-input-file --factor-dequant-tiles | FileCheck %s
+// RUN: gc-opt %s --split-input-file --factor-dequant-tiles=fold-zero-point=false | FileCheck %s
+// RUN: gc-opt %s --split-input-file --factor-dequant-tiles | FileCheck %s --check-prefix=FOLD
 
 // The K loop of a grouped matmul tile with u4 weights, one quantization group
 // (64) per K step: the scale of the step only depends on n.
@@ -46,6 +47,28 @@
 // CHECK:         %[[RES:.+]] = linalg.generic {{.*}} ins(%[[LOOP]] : tensor<?x64xf32>) outs(%{{.+}} : tensor<?x64xf16>)
 // CHECK:           arith.truncf
 // CHECK:         return %[[RES]]
+// With fold-zero-point, the weights are 1536 + w (an integer or with 0x6600),
+// and the contraction starts at x * -(1536 + z), z broadcast along k.
+// FOLD-LABEL: func.func @dequant_k_loop
+// FOLD:         scf.for
+// FOLD:           %[[ZS:.+]] = tensor.extract_slice %{{.+}} to tensor<1x64x1xi4>
+// FOLD:           %[[Q:.+]] = linalg.generic {{.*}} outs(%{{.+}} : tensor<1x64x64xf16>)
+// FOLD:             %[[WI:.+]] = arith.extui %{{.+}} : i4 to i16
+// FOLD:             %[[B1:.+]] = arith.constant 26112 : i16
+// FOLD:             %[[WB:.+]] = arith.ori %[[WI]], %[[B1]] : i16
+// FOLD:             %[[WF:.+]] = arith.bitcast %[[WB]] : i16 to f16
+// FOLD-NEXT:        linalg.yield %[[WF]] : f16
+// FOLD:           %[[ZN:.+]] = linalg.generic {{.*}} ins(%[[ZS]] : tensor<1x64x1xi4>) outs(%{{.+}} : tensor<1x64x1xf16>)
+// FOLD:             arith.ori
+// FOLD:             arith.bitcast
+// FOLD:             arith.negf
+// FOLD:           %[[ZROW:.+]] = tensor.collapse_shape %[[ZN]] {{\[}}[0, 1, 2]] : tensor<1x64x1xf16> into tensor<64xf16>
+// FOLD:           %[[ZB:.+]] = linalg.generic {{.*}} ins(%[[ZROW]] : tensor<64xf16>) outs(%{{.+}} : tensor<1x64x64xf16>)
+// FOLD:           %[[ZERO:.+]] = linalg.fill {{.*}} outs(%{{.+}} : tensor<?x64xf32>)
+// FOLD:           %[[ZRHS:.+]] = tensor.extract_slice %[[ZB]][0, 0, 0] [1, 64, 64] [1, 1, 1]
+// FOLD:           %[[START:.+]] = linalg.matmul {{.*}} ins(%{{.+}}, %[[ZRHS]] : {{.*}}) outs(%[[ZERO]] : tensor<?x64xf32>)
+// FOLD:           %[[P:.+]] = linalg.matmul {{.*}} outs(%[[START]] : tensor<?x64xf32>)
+// FOLD:           math.fma
 func.func @dequant_k_loop(%x: tensor<?x2048xf16>, %w: tensor<256x512x2048xi4>,
                           %s: tensor<256x512x32xf16>, %z: tensor<256x512x32xi4>,
                           %out: tensor<?x64xf16>, %rows: index, %row0: index,
@@ -149,6 +172,8 @@ func.func @two_groups_per_step(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
 #rhs = affine_map<(d0, d1, d2) -> (d1, d2)>
 #out = affine_map<(d0, d1, d2) -> (d0, d1)>
 
+// FOLD-LABEL: func.func @no_zero_point
+// FOLD-NOT:     arith.ori
 // CHECK-LABEL: func.func @no_zero_point
 // CHECK-SAME:    %[[INIT:[^:]+]]: tensor<32x64xf32>
 // CHECK-NOT:     arith.extf
@@ -196,6 +221,7 @@ func.func @no_zero_point(%x: tensor<32x2048xf16>, %w: tensor<512x2048xi4>,
 #rhs = affine_map<(d0, d1, d2) -> (d1, d2)>
 #out = affine_map<(d0, d1, d2) -> (d0, d1)>
 
+// FOLD-LABEL: func.func @f16_accumulator
 // CHECK-LABEL: func.func @f16_accumulator
 // CHECK:         scf.for {{.*}} -> (tensor<32x64xf16>)
 // CHECK:           arith.mulf

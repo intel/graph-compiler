@@ -107,9 +107,15 @@ struct Match {
   linalg::GenericOp deq;
   tensor::ExtractSliceOp rhsSlice; // deq result -> matmul rhs; may be null.
   unsigned nAcc;                   // n in the matmul init.
+  unsigned nG;                     // n in the loops of deq.
   // In the body of deq: yield q * s.
   Value q, s;
   SmallVector<OpOperand *> sInputs; // The deq inputs that s reads.
+  // Set when q = sitofp(extui(w) - extui(z)) with w and z of at most 9 bits
+  // and z only depending on n (see matchZeroPoint()): the narrow w and z
+  // values of the body, and the deq inputs that z reads.
+  Value w, z;
+  SmallVector<OpOperand *> zInputs;
 };
 
 // Collects the ops of the body of `deq` that `v` depends on into `ops` (in
@@ -271,6 +277,7 @@ FailureOr<Match> match(linalg::MatmulOp mm) {
     if (d != kG && d != nG && r != 1)
       return fail("rhs generic has a non-unit loop besides k and n");
   if (ShapedType::isDynamic(ranges[nG])) return fail("dynamic n");
+  m.nG = nG;
 
   // Check that deq yields a mulf.
   Value result = deq.getBody()->getTerminator()->getOperand(0);
@@ -292,6 +299,54 @@ FailureOr<Match> match(linalg::MatmulOp mm) {
   // Check that q has the type of q * s: it replaces it as the matmul rhs.
   if (m.q.getType() != result.getType()) return fail("q has another type");
   return m;
+}
+
+// Matches q = sitofp(extui(w) - extui(z)) : f16 in the body of m.deq, with w
+// and z of at most 9 bits and z only depending on n, for f16 x. Sets m.w,
+// m.z and m.zInputs on success. Then the zero point can be folded:
+//
+//   1536 + w = bitcast(extui(w) : i16 | 0x6600) : f16     (exact, w < 512)
+//   x * (w - z) = x * (1536 + w) + x * (-(1536 + z))
+//
+// so the weights are built with one integer `or` (no int-to-float
+// conversion and no subtraction per weight), and the zero point becomes the
+// start value of the contraction: a contraction of x with -(1536 + z)
+// broadcast along k.
+bool matchZeroPoint(Match &m, unsigned nG) {
+  linalg::GenericOp deq = m.deq;
+  if (!getElementTypeOrSelf(m.mm.getDpsInputs()[0]).isF16()) return false;
+  auto toFp = m.q.getDefiningOp<arith::SIToFPOp>();
+  if (!toFp || toFp->getBlock() != deq.getBody() || !toFp.getType().isF16())
+    return false;
+  auto sub = toFp.getIn().getDefiningOp<arith::SubIOp>();
+  if (!sub) return false;
+  auto wExt = sub.getLhs().getDefiningOp<arith::ExtUIOp>();
+  auto zExt = sub.getRhs().getDefiningOp<arith::ExtUIOp>();
+  auto narrow = [](Value v) {
+    auto ty = dyn_cast<IntegerType>(v.getType());
+    return ty && ty.getWidth() <= 9;
+  };
+  // The difference must not wrap: the subtraction is wider than its inputs.
+  auto subTy = dyn_cast<IntegerType>(sub.getType());
+  if (!wExt || !zExt || !narrow(wExt.getIn()) || !narrow(zExt.getIn()) ||
+      !subTy || subTy.getWidth() <= 9)
+    return false;
+  SmallVector<OpOperand *> zInputs;
+  if (failed(matchRowValue(deq, zExt.getIn(), nG, zInputs))) return false;
+  m.w = wExt.getIn();
+  m.z = zExt.getIn();
+  m.zInputs = std::move(zInputs);
+  return true;
+}
+
+// Returns bitcast(extui(v) : i16 | 0x6600) : f16, i.e. 1536 + v for v < 512.
+Value biasedF16(OpBuilder &b, Location loc, Value v) {
+  Type i16 = b.getI16Type();
+  Value v16 = arith::ExtUIOp::create(b, loc, i16, v);
+  Value bias =
+      arith::ConstantOp::create(b, loc, b.getIntegerAttr(i16, 0x6600));
+  Value bits = arith::OrIOp::create(b, loc, v16, bias);
+  return arith::BitcastOp::create(b, loc, b.getF16Type(), bits);
 }
 
 // Gets the wg tile sizes of `mm` for the dims of its init (e.g. [m, n] of
@@ -385,16 +440,48 @@ void rewrite(RewriterBase &rewriter, Match &m) {
                  return arith::ExtFOp::create(b, l, b.getF32Type(), s,
                                               arith::FastMathFlagsAttr{});
                });
-  // Clone the generic, yielding q instead of q * s.
+  // Clone the generic, yielding q instead of q * s (or 1536 + w when the
+  // zero point is folded).
   IRMapping mapping;
   auto qGen = cast<linalg::GenericOp>(rewriter.clone(*deq, mapping));
   Operation *yield = qGen.getBody()->getTerminator();
-  rewriter.modifyOpInPlace(yield,
-                           [&] { yield->setOperand(0, mapping.lookup(m.q)); });
+  Value newQ = mapping.lookup(m.q);
+  if (m.w) {
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.setInsertionPoint(yield);
+    newQ = biasedF16(rewriter, loc, mapping.lookup(m.w));
+  }
+  rewriter.modifyOpInPlace(yield, [&] { yield->setOperand(0, newQ); });
   for (Operation &op :
        llvm::make_early_inc_range(llvm::reverse(*qGen.getBody())))
     if (isOpTriviallyDead(&op)) rewriter.eraseOp(&op);
   Value weights = qGen.getResult(0);
+
+  // With a folded zero point: -(1536 + z) per column, computed in the shape
+  // of its operand tile like the scale, then broadcast along k into the shape
+  // of the weights.
+  Value zWeights;
+  if (m.z) {
+    Value zRow = buildRow(rewriter, deq, m.z, m.zInputs, rewriter.getF16Type(),
+                          [&](OpBuilder &b, Location l, Value z) -> Value {
+                            return arith::NegFOp::create(b, l,
+                                                         biasedF16(b, l, z));
+                          });
+    auto wTy = cast<RankedTensorType>(weights.getType());
+    AffineMap outMap = qGen.getIndexingMapMatchingResult(qGen->getResult(0));
+    AffineMap rowMap = AffineMap::get(qGen.getNumLoops(), 0,
+                                      rewriter.getAffineDimExpr(m.nG));
+    Value empty = tensor::EmptyOp::create(rewriter, loc, wTy.getShape(),
+                                          wTy.getElementType());
+    auto bcast = linalg::GenericOp::create(
+        rewriter, loc, wTy, ValueRange{zRow}, ValueRange{empty},
+        SmallVector<AffineMap>{rowMap, outMap}, qGen.getIteratorTypesArray(),
+        [&](OpBuilder &b, Location l, ValueRange args) {
+          linalg::YieldOp::create(b, l, args[0]);
+        });
+    bcast->setDiscardableAttrs(deq->getDiscardableAttrDictionary());
+    zWeights = bcast.getResult(0);
+  }
 
   // 2. Build the contraction x * q into a zero f32 tile, at the matmul.
   rewriter.setInsertionPoint(mm);
@@ -412,10 +499,24 @@ void rewrite(RewriterBase &rewriter, Match &m) {
       arith::ConstantOp::create(rewriter, loc, rewriter.getF32FloatAttr(0));
   auto zeroFill = linalg::FillOp::create(rewriter, loc, zero, zeroEmpty);
   setTiles(zeroFill, tilesRef());
+  Value start = zeroFill.getResult(0);
+  if (zWeights) {
+    // start = x * -(1536 + z): the same rhs shape as the weights.
+    Value zRhs = zWeights;
+    if (m.rhsSlice) {
+      auto slice = cast<tensor::ExtractSliceOp>(rewriter.clone(*m.rhsSlice));
+      rewriter.modifyOpInPlace(
+          slice, [&] { slice.getSourceMutable().assign(zWeights); });
+      zRhs = slice.getResult();
+    }
+    start = linalg::MatmulOp::create(rewriter, loc, TypeRange{accTy},
+                                     ValueRange{mm.getDpsInputs()[0], zRhs},
+                                     ValueRange{start}, mm->getAttrs())
+                .getResult(0);
+  }
   Value p = linalg::MatmulOp::create(rewriter, loc, TypeRange{accTy},
                                      ValueRange{mm.getDpsInputs()[0], rhs},
-                                     ValueRange{zeroFill.getResult(0)},
-                                     mm->getAttrs())
+                                     ValueRange{start}, mm->getAttrs())
                 .getResult(0);
 
   // 3. Build the epilogue acc + s * p (an fma), with s indexed by n.
@@ -448,7 +549,9 @@ struct FactorDequantTiles final
     IRRewriter rewriter(&getContext());
     for (linalg::MatmulOp mm : matmuls) {
       FailureOr<Match> m = match(mm);
-      if (succeeded(m)) rewrite(rewriter, *m);
+      if (failed(m)) continue;
+      if (foldZeroPoint) (void)matchZeroPoint(*m, m->nG);
+      rewrite(rewriter, *m);
     }
   }
 };

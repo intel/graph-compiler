@@ -127,7 +127,24 @@ def FactorDequantTiles : Pass<"factor-dequant-tiles", "func::FuncOp"> {
       %q   = linalg.generic ins(%w, %z) { yield w - z }
       %p   = linalg.matmul ins(%x, %q) outs(0.0 : f32)
       %acc = linalg.generic ins(%p, %s) outs(%acc) { fma(s, p, acc) }  // f32
+
+    With `fold-zero-point`, when q = sitofp(extui(w) - extui(z)) with w and
+    z of at most 9 bits, f16 x, and z not changing along k either, the zero
+    point leaves the weights too. For w < 512 the f16 value with the bits
+    `w | 0x6600` is exactly 1536 + w, so
+
+      %q     = linalg.generic ins(%w) { bitcast(extui w : i16 | 0x6600) }
+      %zb    = broadcast along k of -(1536 + z)                  // f16
+      %start = linalg.matmul ins(%x, %zb) outs(0.0 : f32)
+      %p     = linalg.matmul ins(%x, %q) outs(%start)
+
+    The f32 sums then carry the offset 1536 * sum_k x, which cancels: the
+    error grows with sum_k |x| instead of with the result.
   }];
+  let options = [Option<"foldZeroPoint", "fold-zero-point", "bool",
+                        /*default=*/"true",
+                        "Fold the zero point into the start value of the "
+                        "contraction.">];
   let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
                            "math::MathDialect", "tensor::TensorDialect"];
 }
