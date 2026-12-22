@@ -112,18 +112,48 @@ struct SetAttentionPrefetch final
 
       OpBuilder builder(forOp.getContext());
 
-      // === Pre-loop prefetches (for the first iteration) ===
+      // Prefetches must not go past the end of K/V (no boundary check, the
+      // device faults). So:
+      //  1. compute lastIV, the IV of the last iteration: the in-loop
+      //     prefetch uses min(iv + step, lastIV);
+      //  2. guard the pre-loop prefetch with `lb < ub`.
+
       builder.setInsertionPoint(forOp);
+      Value loopUB = forOp.getUpperBound();
+
+      // IV of the last loop iteration, used to clamp the in-loop prefetch:
+      //   lastIV = lb + ((ub - lb - 1) / step) * step
+      // e.g. lb = 0, ub = 200, step = 64: iterations 0, 64, 128, 192 ->
+      // lastIV = 192. Computed once here;
+      Value one = arith::ConstantIndexOp::create(builder, loc, 1);
+      Value span = builder.createOrFold<arith::SubIOp>(loc, loopUB, loopLB);
+      span = builder.createOrFold<arith::SubIOp>(loc, span, one);
+      Value lastIV = builder.createOrFold<arith::DivUIOp>(loc, span, loopStep);
+      lastIV = builder.createOrFold<arith::MulIOp>(loc, lastIV, loopStep);
+      lastIV = builder.createOrFold<arith::AddIOp>(loc, lastIV, loopLB);
+
+      // === Pre-loop prefetch of the first tile (iv = lb) ===
+      // Guarded by `lb < ub`: if the loop has no iterations (e.g. an empty
+      // K/V), the tile at `lb` does not exist, so nothing is prefetched.
+      Value runs = builder.createOrFold<arith::CmpIOp>(
+          loc, arith::CmpIPredicate::slt, loopLB, loopUB);
+      auto ifOp = scf::IfOp::create(builder, loc, runs, /*withElse=*/false);
+      builder.setInsertionPointToStart(ifOp.thenBlock());
       for (auto *info : ivLoads) {
         Value prefetchDesc =
             cloneDepsWithNewIV(builder, info->deps, loopIV, loopLB);
         emitPrefetch(builder, loc, prefetchDesc);
       }
 
-      // === In-loop prefetches (for the next iteration) ===
+      // === In-loop prefetch of the next tile: min(iv + step, lastIV) ===
+      // On the last iteration `iv + step` is past the end of K/V, so the
+      // last iteration prefetches its own tile again instead (a harmless
+      // no-op, cheaper than an scf.if on every iteration).
+      // e.g. iterations 0, 64, 128, 192 prefetch 64, 128, 192, 192.
       builder.setInsertionPointToStart(forOp.getBody());
 
       Value nextIV = arith::AddIOp::create(builder, loc, loopIV, loopStep);
+      nextIV = arith::MinUIOp::create(builder, loc, nextIV, lastIV);
 
       for (auto *info : ivLoads) {
         Value prefetchDesc =
