@@ -147,7 +147,8 @@ static LogicalResult setLoadLayout(xegpu::LoadNdOp load, bool isLhs,
   return success();
 }
 
-static LogicalResult setPrefetchLayout(xegpu::PrefetchNdOp prefetch) {
+static LogicalResult setPrefetchLayout(xegpu::PrefetchNdOp prefetch,
+                                       int flatBlockSize) {
   MLIRContext *ctx = prefetch.getContext();
 
   // Already has a layout — skip.
@@ -158,23 +159,28 @@ static LogicalResult setPrefetchLayout(xegpu::PrefetchNdOp prefetch) {
 
   ArrayRef<int64_t> shape = tdescTy.getShape();
 
-  // Split the tile by rows across the 8 subgroups, and prefetch each subgroup's
-  // rows in blocks 64 bytes wide (one cache line per row): for a 64x64 f16
-  // tile, sg_data = [8, 64] and inst_data = [8, 32]. Narrower blocks (e.g. a
-  // [2, 4] x [32, 16] split, 32 bytes per row) prefetch the same data with
-  // twice the requests and are slower.
-  SmallVector<int32_t> sgLayout = {8, 1};
-  auto sgData = gc::attention::computeSgData(shape, sgLayout);
-  if (failed(sgData)) return failure();
+  // Split the tile by rows across the subgroups, and prefetch each subgroup's
+  // rows in blocks 64 bytes wide (one cache line per row).
+  // Example: For a 64x64xf16 block prefetch layout is:
+  // sg_data = [8, 64] inst_data = [8, 32]
+  auto sgLayout = computeQLikeSgLayout(shape, flatBlockSize);
+  if (failed(sgLayout)) return failure();
+  auto maybeSgData = gc::attention::computeSgData(shape, *sgLayout);
+  if (failed(maybeSgData)) return failure();
+  ArrayRef<int32_t> sgData = *maybeSgData;
 
-  int64_t elemBytes = tdescTy.getElementTypeBitWidth() / 8;
-  if (elemBytes == 0) return failure();
-  int32_t instCols =
-      std::min<int32_t>((*sgData)[1], static_cast<int32_t>(64 / elemBytes));
-  if ((*sgData)[1] % instCols != 0) return failure();
-  SmallVector<int32_t> instData = {(*sgData)[0], instCols};
+  // The widest row one 2D block prefetch can cover: 64 bytes (block width *
+  // array_length, e.g. 16 x f16 x 2), which is also one cache line.
+  // FIXME: take this value from uArch instead of hardcoding it
+  constexpr int32_t kPrefetchRowBits = 512;
+  int32_t rowElems =
+      static_cast<int32_t>(kPrefetchRowBits / tdescTy.getElementTypeBitWidth());
+  int32_t instCols = std::min(sgData[1], rowElems);
+  if (instCols == 0 || sgData[1] % instCols != 0) return failure();
+
+  SmallVector<int32_t> instData = {sgData[0], instCols};
   prefetch.setLayoutAttr(
-      gc::attention::makeLayout(ctx, sgLayout, *sgData, instData));
+      gc::attention::makeLayout(ctx, *sgLayout, sgData, instData));
   return success();
 }
 
@@ -314,7 +320,8 @@ struct SetAttentionLayouts final
       // Set layouts on prefetch_nd ops in the surrounding function.
       if (auto func = forOp->getParentOfType<FunctionOpInterface>()) {
         func.walk([&](xegpu::PrefetchNdOp prefetch) {
-          if (succeeded(setPrefetchLayout(prefetch))) changed = true;
+          if (succeeded(setPrefetchLayout(prefetch, flatBlockSize)))
+            changed = true;
         });
       }
 
