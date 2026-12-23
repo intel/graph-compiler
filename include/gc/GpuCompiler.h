@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "gc/CompileTarget.h"
 #include "gc/Runtime/GpuRuntime.h"
 
 namespace mlir {
@@ -34,6 +35,7 @@ struct JitEngine;
 
 namespace gpu {
 struct Program;
+using CompileTarget = mlir::gc::CompileTarget;
 using FutureProgram = std::shared_future<std::shared_ptr<Program>>;
 
 struct CompileOptions {
@@ -42,6 +44,9 @@ struct CompileOptions {
   CompileOptions(const std::string &arch) : arch(arch) {}
   std::string arch;
   std::string igcOpts;
+#if GC_ENABLE_OCL
+  CompileTarget target{CompileTarget::Default};
+#endif
   bool wait{true};
   bool dump{false};
 };

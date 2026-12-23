@@ -102,6 +102,9 @@ private:
                               const Options &o) {
     p.arch = o.arch;
     p.igcCmdOptions = o.igcOpts;
+#if GC_ENABLE_OCL
+    p.target = o.target;
+#endif
     p.wait = o.wait;
   }
 

@@ -90,6 +90,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "gc/Dialect/Linalgx/LinalgxDialect.h"
+#include "gc/Transforms/GPU/Pipeline.h"
 #include "gc/Transforms/Passes.h"
 #include "gc/Transforms/TensorMaskingOpInterface.h"
 #include "gc/Utils/Misc.h"
@@ -232,6 +233,13 @@ DialectRegistry &getDialectRegistry() {
     GPUPipelineOptions pipelineOpts;
     populateGPUPipeline(pm, pipelineOpts);
     pm.getDependentDialects(registry);
+#if GC_ENABLE_OCL
+    mlir::OpPassManager oclPm;
+    GPUPipelineOptions oclOptions;
+    oclOptions.target = CompileTarget::OpenCL;
+    populateGPUPipeline(oclPm, oclOptions);
+    oclPm.getDependentDialects(registry);
+#endif
 
     llvm::InitializeNativeTarget();
     llvm::InitializeNativeTargetAsmPrinter();
@@ -251,6 +259,12 @@ addAttentionOptimizationPasses(OpPassManager &pm,
 
 void populateGPUPipeline(OpPassManager &pm,
                          const GPUPipelineOptions &pipelineOpts) {
+#if GC_ENABLE_OCL
+  if (pipelineOpts.target == CompileTarget::OpenCL) {
+    populateOpenCLPipeline(pm, pipelineOpts);
+    return;
+  }
+#endif
   static bool dumpIr = gcGetEnv("GC_DUMP_IR", false);
   llvm::raw_ostream &dumpStream =
       pipelineOpts.dumpStream ? *pipelineOpts.dumpStream : llvm::dbgs();
