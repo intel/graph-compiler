@@ -157,6 +157,48 @@ static void setALoadLayouts(Operation *root) {
   });
 }
 
+// For kernels with the `a_load_width` attribute, issues the loads of the dpas
+// A operand first in their block: moves each one, with its descriptor, right
+// after the last op it depends on. In the K loop of a dequantized grouped
+// matmul this puts the x load before the dequantization of the weights, so
+// that its latency is hidden behind the ALU work; IGC does not move it there
+// itself.
+static void hoistALoads(Operation *root) {
+  SmallVector<xegpu::LoadNdOp> loads;
+  root->walk([&](xegpu::LoadNdOp load) {
+    auto fn = load->getParentOfType<gpu::GPUFuncOp>();
+    if (!fn || !KernelAttrs(load, fn.getName().str()).getALoadWidth()) return;
+    if (load->use_empty() ||
+        !llvm::all_of(load->getUsers(), [&](Operation *user) {
+          auto dpas = dyn_cast<xegpu::DpasOp>(user);
+          return dpas && dpas.getLhs() == load.getResult();
+        }))
+      return;
+    loads.push_back(load);
+  });
+  for (xegpu::LoadNdOp load : loads) {
+    Block *block = load->getBlock();
+    auto tdesc = load.getTensorDesc().getDefiningOp<xegpu::CreateNdDescOp>();
+    if (!tdesc || tdesc->getBlock() != block) continue;
+    // The last op of the block that the descriptor or the load depends on.
+    Operation *anchor = nullptr;
+    auto update = [&](Value v) {
+      Operation *def = v.getDefiningOp();
+      if (def && def != tdesc && def->getBlock() == block &&
+          (!anchor || anchor->isBeforeInBlock(def)))
+        anchor = def;
+    };
+    for (Value v : tdesc->getOperands()) update(v);
+    for (Value v : load->getOperands()) update(v);
+    if (anchor) {
+      tdesc->moveAfter(anchor);
+    } else {
+      tdesc->moveBefore(block, block->begin());
+    }
+    load->moveAfter(tdesc);
+  }
+}
+
 struct SetLayouts final : ::mlir::gc::impl::SetLayoutsBase<SetLayouts> {
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
@@ -167,6 +209,7 @@ struct SetLayouts final : ::mlir::gc::impl::SetLayoutsBase<SetLayouts> {
       signalPassFailure();
     // After DpasPattern: uses the layouts of the dpas ops.
     setALoadLayouts(getOperation());
+    hoistALoads(getOperation());
   }
 };
 

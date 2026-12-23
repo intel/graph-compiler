@@ -106,3 +106,39 @@ module attributes {gc.module = {kernels = {no_attribute = {sg_layout = [1, 2]}, 
     }
   }
 }
+
+// -----
+
+// The A load and its descriptor are issued first in the loop body, before the
+// weight computation, right after the subview they depend on.
+
+// CHECK-LABEL: gpu.func @hoist_a_load
+// CHECK:         scf.for %[[K:[a-zA-Z0-9_]+]] =
+// CHECK-NEXT:      %[[SV:[a-zA-Z0-9_]+]] = memref.subview %{{.+}}[0, %[[K]]]
+// CHECK-NEXT:      %[[TD:[0-9]+]] = xegpu.create_nd_tdesc %[[SV]]
+// CHECK-NEXT:      %[[A:[0-9]+]] = xegpu.load_nd %[[TD]]{{.*}}inst_data = [16, 32]
+// CHECK:           arith.addf
+// CHECK:           xegpu.dpas %[[A]]
+module attributes {gc.module = {kernels = {hoist_a_load = {a_load_width = 32 : i64, sg_layout = [1, 2]}}}, gpu.container_module} {
+  gpu.module @hoist_a_load {
+    gpu.func @hoist_a_load(%x: memref<16x256xf16>, %w: memref<256x64xf16>, %out: memref<16x64xf32>) kernel {
+      %c0 = arith.constant 0 : index
+      %c64 = arith.constant 64 : index
+      %c256 = arith.constant 256 : index
+      %zero = arith.constant dense<0.000000e+00> : vector<16x64xf32>
+      %wt = xegpu.create_nd_tdesc %w : memref<256x64xf16> -> !xegpu.tensor_desc<64x64xf16>
+      %r = scf.for %k = %c0 to %c256 step %c64 iter_args(%acc = %zero) -> (vector<16x64xf32>) {
+        %sv = memref.subview %x[0, %k] [16, 64] [1, 1] : memref<16x256xf16> to memref<16x64xf16, strided<[256, 1], offset: ?>>
+        %b0 = xegpu.load_nd %wt[%k, 0] : !xegpu.tensor_desc<64x64xf16> -> vector<64x64xf16>
+        %b = arith.addf %b0, %b0 : vector<64x64xf16>
+        %xt = xegpu.create_nd_tdesc %sv : memref<16x64xf16, strided<[256, 1], offset: ?>> -> !xegpu.tensor_desc<16x64xf16>
+        %a = xegpu.load_nd %xt[0, 0] : !xegpu.tensor_desc<16x64xf16> -> vector<16x64xf16>
+        %c = xegpu.dpas %a, %b, %acc : vector<16x64xf16>, vector<64x64xf16>, vector<16x64xf32> -> vector<16x64xf32>
+        scf.yield %c : vector<16x64xf32>
+      }
+      %ot = xegpu.create_nd_tdesc %out : memref<16x64xf32> -> !xegpu.tensor_desc<16x64xf32>
+      xegpu.store_nd %r, %ot[0, 0] : vector<16x64xf32>, !xegpu.tensor_desc<16x64xf32>
+      gpu.return
+    }
+  }
+}
