@@ -41,13 +41,18 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
       llvm::cl::desc("Wait for all the GPU events at the end of the main "
                      "function instead of returning them to the caller."),
       llvm::cl::init(true)};
+  Option<bool> factorDequant{
+      *this, "factor-dequant",
+      llvm::cl::desc("Apply dequantization scales per output (the "
+                     "factor-dequant-tiles pass)."),
+      llvm::cl::init(true)};
 
   // Add options that affect the compilation result. They are used as a salt for
   // the file cache key calculations.
   // IMPORTANT: All new options must be added here!
   void addCacheKeyOpts(llvm::SmallVectorImpl<llvm::StringRef> &opts) const {
     opts.append({arch, igcCmdOptions, enableAttentionPrefetch ? "1" : "0",
-                 wait ? "1" : "0"});
+                 wait ? "1" : "0", factorDequant ? "1" : "0"});
   }
 
   // The following options do not impact the compilation result

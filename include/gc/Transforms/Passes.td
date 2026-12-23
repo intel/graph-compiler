@@ -112,6 +112,26 @@ def GuardEmptyTiles : Pass<"guard-empty-tiles", "func::FuncOp"> {
                            "tensor::TensorDialect"];
 }
 
+def FactorDequantTiles : Pass<"factor-dequant-tiles", "func::FuncOp"> {
+  let summary = "Apply dequantization scales per output tile.";
+  let description = [{
+    Applies the scales of dequantized weights once per output
+    instead of once per weight. Initial pattern:
+
+      %b   = linalg.generic ins(%w, %s, %z) { yield (w - z) * s }
+      %acc = linalg.matmul ins(%x, %b) outs(%acc)
+
+    where the scale `s` does not change along the contraction dimension k
+    within the tile becomes:
+
+      %q   = linalg.generic ins(%w, %z) { yield w - z }
+      %p   = linalg.matmul ins(%x, %q) outs(0.0 : f32)
+      %acc = linalg.generic ins(%p, %s) outs(%acc) { fma(s, p, acc) }  // f32
+  }];
+  let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
+                           "math::MathDialect", "tensor::TensorDialect"];
+}
+
 def SetKernelDepends : Pass<"set-kernel-depends", "func::FuncOp"> {
   let summary = "Set dependencies between GPU kernels.";
   let description = [{
