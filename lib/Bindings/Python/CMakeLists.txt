@@ -30,6 +30,8 @@ set(GC_PYTHON_OUTPUT_DIR
 set_target_properties(graph_compiler PROPERTIES LIBRARY_OUTPUT_DIRECTORY
                                                 ${GC_PYTHON_OUTPUT_DIR})
 if(NOT GC_PYTHON_OUTPUT_DIR STREQUAL "${PROJECT_SOURCE_DIR}/python/src")
-  configure_file(${PROJECT_SOURCE_DIR}/python/src/__init__.py
-                 ${GC_PYTHON_OUTPUT_DIR}/__init__.py COPYONLY)
+  foreach(file __init__.py profiler.py)
+    configure_file(${PROJECT_SOURCE_DIR}/python/src/${file}
+                   ${GC_PYTHON_OUTPUT_DIR}/${file} COPYONLY)
+  endforeach()
 endif()

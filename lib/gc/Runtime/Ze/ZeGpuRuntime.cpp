@@ -9,10 +9,13 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -20,12 +23,14 @@
 #include <level_zero/ze_ddi.h>
 
 #include <llvm/ADT/ArrayRef.h>
+#include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/STLExtras.h>
 #include <llvm/ADT/SmallVector.h>
 
 #include "gc/Runtime/ZeGpuRuntime.h"
 #include "gc/Utils/Error.h"
 #include "gc/Utils/Log.h"
+#include "gc/Utils/Misc.h"
 
 #define ZE_CHECKR(expr, ...)                                                   \
   do {                                                                         \
@@ -160,10 +165,12 @@ ze_event_handle_t *waitList(ze_event_handle_t const *deps, uint32_t nDeps) {
 
 struct EventPool {
   static constexpr uint32_t maxCapacity = 32 * 1024;
-  EventPool(ze_device_handle_t device, ze_context_handle_t context) {
+  EventPool(ze_device_handle_t device, ze_context_handle_t context,
+            bool timestamps) {
     ze_event_pool_desc_t pd{};
     pd.stype = ZE_STRUCTURE_TYPE_EVENT_POOL_DESC;
     pd.flags = ZE_EVENT_POOL_FLAG_HOST_VISIBLE;
+    if (timestamps) pd.flags |= ZE_EVENT_POOL_FLAG_KERNEL_TIMESTAMP;
     pd.count = maxCapacity;
     ZE_CHECKR(zeEventPoolCreate(context, &pd, 1, &device, &handle),
               "Failed to create event pool.");
@@ -205,13 +212,129 @@ private:
   llvm::SmallVector<ze_event_handle_t, 0> events;
   llvm::SmallVector<ze_event_handle_t, 0> released;
 };
+
+void hostSync(llvm::ArrayRef<ze_event_handle_t> events) {
+  for (auto *e : events)
+    ZE_CHECKR(zeEventHostSynchronize(e, UINT64_MAX),
+              "Failed to wait for event.");
+}
+
+using Kind = GpuRuntimeEvent::Kind;
+
+uint64_t hostNowNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+struct Profiler final : GpuRuntimeProfiler {
+  Profiler(const EventPool *pool, ze_device_handle_t device)
+      : pool(pool), device(device) {
+    ze_device_properties_t props{};
+    // Unlike DEVICE_PROPERTIES, reports timerResolution in cycles/sec.
+    props.stype = ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES_1_2;
+    ZE_CHECKR(zeDeviceGetProperties(device, &props),
+              "Failed to get device properties.");
+    auto mask = [](uint32_t bits) {
+      return bits < 64 ? (uint64_t{1} << bits) - 1 : UINT64_MAX;
+    };
+    timerFreq = props.timerResolution;
+    kernelMask = mask(props.kernelTimestampValidBits);
+    syncMask = kernelMask & mask(props.timestampValidBits);
+  }
+
+  ~Profiler() override {
+    if (active == this) active = nullptr;
+  }
+
+  uint64_t start(std::function<void(const GpuRuntimeEvent &)> cb) override {
+    if (active) gcReportErr("A profiler is already active on this thread.");
+    callback = std::move(cb);
+    active = this;
+    return hostNowNs();
+  }
+
+  uint64_t stop() override {
+    if (active != this)
+      gcReportErr("The profiler is not active on this thread.");
+    auto events = llvm::to_vector(llvm::make_first_range(pending));
+    hostSync(events);
+    auto end = hostNowNs();
+    report(events);
+    active = nullptr;
+    callback = nullptr;
+    return end;
+  }
+
+  // Reports the signaled events and removes them from pending.
+  // Must be called before the events are released.
+  void report(llvm::ArrayRef<ze_event_handle_t> events) {
+    if (pending.empty()) return;
+    // Correlate the clocks each time to avoid drift and handle wraparound.
+    uint64_t unusedHost = 0, devNow = 0;
+    auto t0 = hostNowNs();
+    ZE_CHECKR(zeDeviceGetGlobalTimestamps(device, &unusedHost, &devNow),
+              "Failed to get device timestamp.");
+    auto hostNow = t0 + (hostNowNs() - t0) / 2;
+    // The division is split because ticks * 1e9 may overflow.
+    auto toNs = [this](uint64_t ticks) {
+      constexpr uint64_t nsPerSec = 1000000000;
+      return ticks / timerFreq * nsPerSec +
+             ticks % timerFreq * nsPerSec / timerFreq;
+    };
+    for (auto *e : events) {
+      auto it = pending.find(e);
+      if (it == pending.end()) continue;
+      ze_kernel_timestamp_result_t ts{};
+      ZE_CHECKR(zeEventQueryKernelTimestamp(e, &ts),
+                "Failed to query event timestamp.");
+      auto [start, stop] = ts.global;
+      auto end = hostNow - toNs((devNow - stop) & syncMask);
+      auto begin = end - toNs((stop - start) & kernelMask);
+      auto [name, kind] = it->second;
+      callback({name, begin, end, kind});
+      pending.erase(it);
+    }
+  }
+
+  static inline thread_local Profiler *active = nullptr;
+  const EventPool *pool; // Identifies the profiled runtime
+  ze_device_handle_t device;
+  uint64_t timerFreq;
+  uint64_t kernelMask;
+  // Valid bits common to the kernel and the global device timestamps.
+  uint64_t syncMask;
+  std::function<void(const GpuRuntimeEvent &)> callback;
+  // Kernel launch/memcpy events not yet waited for.
+  llvm::DenseMap<ze_event_handle_t, std::pair<std::string_view, Kind>> pending;
+};
+
+// Reports the lifetime of this object. Must be declared before locking the
+// runtime mutex, so that the callback runs unlocked.
+struct HostInterval {
+  HostInterval(Profiler *profiler, Kind kind, std::string_view name)
+      : profiler(profiler), kind(kind), name(name),
+        begin(profiler ? hostNowNs() : 0) {}
+  ~HostInterval() {
+    if (profiler) profiler->callback({name, begin, hostNowNs(), kind});
+  }
+  HostInterval(const HostInterval &) = delete;
+  HostInterval &operator=(const HostInterval &) = delete;
+
+private:
+  Profiler *profiler;
+  Kind kind;
+  std::string_view name;
+  uint64_t begin;
+};
 } // namespace
 
 namespace gc::gpu {
 struct ZeKernel {
   ZeKernel(ze_module_handle_t module, ze_kernel_handle_t kernel,
-           std::vector<uint8_t> argSizes)
-      : module(module), kernel(kernel), argSizes(std::move(argSizes)) {}
+           const char *name, std::vector<uint8_t> argSizes)
+      : module(module), kernel(kernel), name(name),
+        argSizes(std::move(argSizes)) {}
   ~ZeKernel() {
     ZE_CHECKL(zeKernelDestroy(kernel), "Failed to destroy kernel.");
     ZE_CHECKL(zeModuleDestroy(module), "Failed to destroy module.");
@@ -221,6 +344,7 @@ struct ZeKernel {
 
   ze_module_handle_t module;
   ze_kernel_handle_t kernel;
+  std::string name;
   // Only used if launchWithArgs is not supported.
   std::vector<uint8_t> argSizes;
   std::array<uint32_t, 3> groupSize{};
@@ -235,7 +359,8 @@ struct ZeGpuRuntime::Impl {
       : device(device), context(context), cmdList(cmdList), info(info),
         destroyContext(destroyContext),
         launchWithArgs(getLaunchWithArgs(driver)),
-        eventPool(std::make_unique<EventPool>(device, context)) {}
+        profiling(gcGetEnv<bool>("GC_GPURT_PROFILE")),
+        eventPool(std::make_unique<EventPool>(device, context, profiling)) {}
 
   ~Impl() {
     ZE_CHECKL(zeCommandListHostSynchronize(cmdList, UINT64_MAX),
@@ -250,6 +375,13 @@ struct ZeGpuRuntime::Impl {
   Impl(const Impl &) = delete;
   Impl &operator=(const Impl &) = delete;
 
+  // The active profiler of the current thread, if it belongs to this runtime.
+  Profiler *profiler() const {
+    if (!profiling) return nullptr;
+    auto *active = Profiler::active;
+    return active && active->pool == eventPool.get() ? active : nullptr;
+  }
+
   std::mutex mux;
   ze_device_handle_t device;
   ze_context_handle_t context;
@@ -258,6 +390,7 @@ struct ZeGpuRuntime::Impl {
   bool destroyContext;
   // nullptr if not supported by the driver.
   ze_pfnCommandListAppendLaunchKernelWithArguments_t launchWithArgs;
+  const bool profiling;
   std::unique_ptr<EventPool> eventPool;
 };
 
@@ -272,6 +405,7 @@ ZeGpuRuntime::Kernel *ZeGpuRuntime::createKernel(const uint8_t *data,
                                                  size_t size, const char *name,
                                                  uint32_t nArgs,
                                                  ArgType *argTypes) {
+  HostInterval interval(impl->profiler(), Kind::KernelCreate, name);
   ze_module_desc_t md{};
   md.stype = ZE_STRUCTURE_TYPE_MODULE_DESC;
   md.format = ZE_MODULE_FORMAT_NATIVE;
@@ -304,7 +438,7 @@ ZeGpuRuntime::Kernel *ZeGpuRuntime::createKernel(const uint8_t *data,
   std::vector<uint8_t> argSizes(impl->launchWithArgs ? 0 : nArgs);
   std::transform(argTypes, argTypes + argSizes.size(), argSizes.begin(),
                  argSize);
-  return new Kernel(module, kernel, std::move(argSizes));
+  return new Kernel(module, kernel, name, std::move(argSizes));
 }
 
 ZeGpuRuntime::Event *ZeGpuRuntime::launch(Kernel *kernel, void **args,
@@ -315,8 +449,11 @@ ZeGpuRuntime::Event *ZeGpuRuntime::launch(Kernel *kernel, void **args,
                                           uint32_t nDeps) {
   ze_group_count_t counts{gridX, gridY, gridZ};
   auto &s = *impl;
+  auto *profiler = s.profiler();
+  HostInterval interval(profiler, Kind::KernelLaunch, kernel->name);
   std::lock_guard<std::mutex> lock(s.mux);
   auto *ev = s.eventPool->get();
+  if (profiler) profiler->pending[ev] = {kernel->name, Kind::KernelRun};
   if (s.launchWithArgs) {
     ze_group_size_t sizes{blockX, blockY, blockZ};
     ZE_CHECKR(s.launchWithArgs(s.cmdList, kernel->kernel, counts, sizes, args,
@@ -344,6 +481,7 @@ ZeGpuRuntime::Event *ZeGpuRuntime::launch(Kernel *kernel, void **args,
 
 void *ZeGpuRuntime::allocDevice(size_t size, size_t alignment) {
   gcLogD("Allocating device memory: ", size, " bytes");
+  HostInterval interval(impl->profiler(), Kind::MemoryAlloc, "Dev");
   ze_device_mem_alloc_desc_t desc{};
   desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
   void *ptr = nullptr;
@@ -355,6 +493,7 @@ void *ZeGpuRuntime::allocDevice(size_t size, size_t alignment) {
 
 void *ZeGpuRuntime::allocShared(size_t size, size_t alignment) {
   gcLogD("Allocating shared memory: ", size, " bytes");
+  HostInterval interval(impl->profiler(), Kind::MemoryAlloc, "Shared");
   ze_device_mem_alloc_desc_t ddesc{};
   ddesc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
   ze_host_mem_alloc_desc_t hdesc{};
@@ -368,6 +507,7 @@ void *ZeGpuRuntime::allocShared(size_t size, size_t alignment) {
 
 void *ZeGpuRuntime::allocHost(size_t size, size_t alignment) {
   gcLogD("Allocating host memory: ", size, " bytes");
+  HostInterval interval(impl->profiler(), Kind::MemoryAlloc, "Host");
   ze_host_mem_alloc_desc_t desc{};
   desc.stype = ZE_STRUCTURE_TYPE_HOST_MEM_ALLOC_DESC;
   void *ptr = nullptr;
@@ -380,6 +520,7 @@ void *ZeGpuRuntime::allocHost(size_t size, size_t alignment) {
 void ZeGpuRuntime::free(void *ptr) {
   if (!ptr) return;
   gcLogD("Freeing memory: ", ptr);
+  HostInterval interval(impl->profiler(), Kind::MemoryFree, {});
   ZE_CHECKR(zeMemFree(impl->context, ptr), "Failed to free memory: ", ptr);
 }
 
@@ -393,16 +534,33 @@ ZeGpuRuntime::Event *ZeGpuRuntime::memcpy(const void *src, void *dst,
   ZE_CHECKR(zeCommandListAppendMemoryCopy(s.cmdList, dst, src, size, ev, nDeps,
                                           waitList(deps, nDeps)),
             "Failed to copy ", size, " bytes from ", src, " to ", dst);
+  if (auto *profiler = s.profiler())
+    profiler->pending[ev] = {{}, Kind::MemoryCopy};
   return ev;
 }
 
 void ZeGpuRuntime::wait(Event *const *events, uint32_t nEvents) {
   llvm::ArrayRef evs(events, nEvents);
-  for (auto *e : evs)
-    ZE_CHECKR(zeEventHostSynchronize(e, UINT64_MAX),
-              "Failed to wait for event.");
+  hostSync(evs);
+  if (auto *profiler = impl->profiler()) profiler->report(evs);
   std::lock_guard<std::mutex> lock(impl->mux);
   for (auto *e : evs) impl->eventPool->release(e);
+}
+
+std::unique_ptr<GpuRuntimeProfiler> ZeGpuRuntime::createProfiler() const {
+  if (!impl->profiling) return nullptr;
+  return std::make_unique<Profiler>(impl->eventPool.get(), impl->device);
+}
+
+bool ZeGpuRuntime::isDevicePtr(const void *ptr) const {
+  ze_memory_allocation_properties_t props{};
+  props.stype = ZE_STRUCTURE_TYPE_MEMORY_ALLOCATION_PROPERTIES;
+  ze_device_handle_t device = nullptr;
+  return zeMemGetAllocProperties(impl->context, ptr, &props, &device) ==
+             ZE_RESULT_SUCCESS &&
+         (props.type == ZE_MEMORY_TYPE_DEVICE ||
+          props.type == ZE_MEMORY_TYPE_SHARED) &&
+         device == impl->device;
 }
 
 std::shared_ptr<ZeGpuRuntime> ZeGpuRuntime::create() {

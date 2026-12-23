@@ -11,7 +11,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
@@ -125,6 +128,39 @@ GC_RT_SYM(gcGpuWait);
 using SymbolAddr = std::pair<const char *, void *>;
 using RtSymbols = std::array<SymbolAddr, 9>;
 
+// All timestamps are host std::chrono::steady_clock nanoseconds.
+struct GpuRuntimeEvent {
+  std::string_view name; // Valid only during the callback
+  uint64_t begin;
+  uint64_t end;
+  // KernelRun and MemoryCopy are device execution intervals, the others are
+  // host intervals.
+  enum struct Kind {
+    KernelCreate,
+    KernelLaunch,
+    KernelRun,
+    MemoryAlloc, // The name is one of: Dev, Host, Shared
+    MemoryCopy,
+    MemoryFree,
+  } kind;
+};
+
+struct GpuRuntimeProfiler {
+  GpuRuntimeProfiler() = default;
+  virtual ~GpuRuntimeProfiler() = default;
+
+  // Make this profiler active on the current thread and return the start
+  // timestamp. Only one profiler can be active per thread at a time.
+  // The callback receives events from the current thread only. It runs on this
+  // thread, possibly inside runtime calls, and must not throw or call the
+  // runtime or the profiler.
+  virtual uint64_t
+  start(std::function<void(const GpuRuntimeEvent &)> callback) = 0;
+  // Wait for the events not yet waited for and call the callback for each.
+  // The events must still be released by wait().
+  virtual uint64_t stop() = 0;
+};
+
 template <typename K, typename E, typename M> struct GpuRuntime {
   using Kernel = K;
   using Event = E;
@@ -158,6 +194,11 @@ template <typename K, typename E, typename M> struct GpuRuntime {
                         Event *const *deps, uint32_t nDeps) = 0;
   // The events ownership is transferred back to the runtime.
   virtual void wait(Event *const *events, uint32_t nEvents) = 0;
+  // Returns nullptr if profiling is not supported by the runtime or the env var
+  // GC_GPURT_PROFILE is not set.
+  virtual std::unique_ptr<GpuRuntimeProfiler> createProfiler() const {
+    return nullptr;
+  }
 
   // The following symbols are registered in the ExecutionEngine.
   template <typename Rt> static const RtSymbols &symbols() {

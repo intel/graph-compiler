@@ -1,10 +1,11 @@
 import graph_compiler
+from graph_compiler.profiler import profile
 
 import abc
+import os
 import pytest
 import torch
 
-# import torch.utils.benchmark as benchmark
 from typing import Tuple
 
 
@@ -23,8 +24,9 @@ class TestModule(torch.nn.Module, abc.ABC):
         if isinstance(expect, torch.Tensor):
             expect = (expect,)
         output = tuple(torch.zeros_like(o) for o in expect)
-        gc_mod = self.gc(*input, dump=True)
-        gc_mod(*input, *output)
+        gc_mod = self.gc(*input)
+        case = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split()[0]
+        profile(gc_mod, name=case)(*input, *output)
         for o, e in zip(output, expect):
             try:
                 passed = False

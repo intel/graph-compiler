@@ -27,6 +27,27 @@ python python/example/matmul.py
 pytest python/test/test_torch.py -v -s
 ```
 
+## Profile the GPU runtime
+
+```python
+from graph_compiler.profiler import profile
+
+@profile(iters=10, warmup=1)
+def run(mod, *args):
+    mod(*args)
+```
+
+The decorator reports kernel and memory events if `GC_GPURT_PROFILE=1` is set. If
+the variable is unset, empty or starts with `0`, it only calls the function. The
+variables below are the defaults for the decorator arguments:
+
+- `GC_GPURT_PROFILE_FILE`: JSON file for the summary, overwritten by each call.
+- `GC_GPURT_PROFILE_DIR`: directory for the summaries, one file per function.
+- `GC_GPURT_PROFILE_ITERS`: number of measured runs, 1 by default.
+- `GC_GPURT_PROFILE_WARMUP`: number of runs to skip before measuring, 0 by default.
+
+The summary is printed to stderr if neither a file nor a directory is set.
+
 ## Run gc-opt
 
 ```bash
