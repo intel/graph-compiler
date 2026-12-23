@@ -1,11 +1,12 @@
 // RUN: gc-opt %s --gpu-dev-props --tile-contract --tile-grouped-matmul --split-input-file | FileCheck %s
 // RUN: gc-opt %s --gpu-dev-props --tile-contract --tile-grouped-matmul --apply-padding-level --split-input-file | FileCheck %s --check-prefix=PAD
 
+// An i4 row is read one byte per lane: 32 columns.
 // CHECK: regular_n_contiguous_kernel = {{.*}}sg_layout = [{{[0-9]+}}, 1]
 // CHECK-LABEL: func.func @regular_n_contiguous
 // CHECK: scf.forall
 // CHECK: linalg.matmul
-// CHECK-SAME: gc.tiling.wg_tile_sizes = array<i64: {{[0-9]+}}, 64, {{[0-9]+}}>
+// CHECK-SAME: gc.tiling.wg_tile_sizes = array<i64: {{[0-9]+}}, 32, {{[0-9]+}}>
 // PAD-LABEL: func.func @regular_n_contiguous
 // PAD: return {{.*}} : tensor<64x96xf16>
 func.func @regular_n_contiguous(%a: tensor<64x128xf16>, %w: tensor<128x96xf16>, %z: tensor<1x96xi4>) -> tensor<64x96xf16> {
@@ -57,7 +58,7 @@ func.func @regular_n_contiguous_i8(%a: tensor<64x128xf16>, %w: tensor<128x48xf16
 // CHECK: regular_transposed_parameter_kernel = {{.*}}sg_layout = [{{[0-9]+}}, 1]
 // CHECK-LABEL: func.func @regular_transposed_parameter
 // CHECK: linalg.matmul
-// CHECK-SAME: gc.tiling.wg_tile_sizes = array<i64: {{[0-9]+}}, 64, {{[0-9]+}}>
+// CHECK-SAME: gc.tiling.wg_tile_sizes = array<i64: {{[0-9]+}}, 32, {{[0-9]+}}>
 // PAD-LABEL: func.func @regular_transposed_parameter
 // PAD: return {{.*}} : tensor<64x96xf16>
 func.func @regular_transposed_parameter(%a: tensor<64x128xf16>, %w: tensor<96x128xf16>, %z: tensor<1x96xi4>) -> tensor<64x96xf16> {
@@ -121,9 +122,11 @@ func.func @regular_wide(%a: tensor<64x128xf16>, %w: tensor<128x96xf16>) -> tenso
 
 // -----
 
-// The i32 expert offsets must not hide the i4 parameter's 64-wide N load.
-// CHECK: n_contiguous_kernel = {{.*}}sg_layout = [1, 4, 1]
-// CHECK-SAME: threads = [64, 1, 1]
+// The i32 expert offsets must not hide the i4 parameter's 32-wide N load.
+// Dequantized weights: the subgroups split the WG tile along N only, so that
+// each dequantizes only its own columns.
+// CHECK: n_contiguous_kernel = {{.*}}sg_layout = [1, 1, 2]
+// CHECK-SAME: threads = [32, 1, 1]
 // CHECK-LABEL: func.func @n_contiguous
 // CHECK: scf.forall {{.*}}step (64, 32, 1)
 // CHECK: linalg.matmul
@@ -153,8 +156,8 @@ func.func @n_contiguous(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z: te
 // -----
 
 // i4 weights loaded along K do not require wider N sub-group tiles.
-// CHECK: k_contiguous_kernel = {{.*}}sg_layout = [1, 4, 4]
-// CHECK-SAME: threads = [256, 1, 1]
+// CHECK: k_contiguous_kernel = {{.*}}sg_layout = [1, 1, 4]
+// CHECK-SAME: threads = [64, 1, 1]
 // CHECK-LABEL: func.func @k_contiguous
 // CHECK: scf.forall {{.*}}step (64, 32, 1)
 func.func @k_contiguous(%a: tensor<?x128xf16>, %w: tensor<4x128x128xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
@@ -200,8 +203,8 @@ func.func @wide(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %offs: tensor<
 // -----
 
 // Strided [expert, N, group] storage is contiguous along N, not group.
-// CHECK: strided_groups_kernel = {{.*}}sg_layout = [1, 4, 1]
-// CHECK-SAME: threads = [64, 1, 1]
+// CHECK: strided_groups_kernel = {{.*}}sg_layout = [1, 1, 2]
+// CHECK-SAME: threads = [32, 1, 1]
 // CHECK-LABEL: func.func @strided_groups
 // CHECK: scf.forall {{.*}}step (64, 32, 1)
 func.func @strided_groups(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %zbuf: memref<4x128x2xi4, strided<[256, 1, 128]>>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
@@ -230,8 +233,8 @@ func.func @strided_groups(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %zbu
 // -----
 
 // A column gather in row-major [expert, N, group] storage is a different path.
-// CHECK: row_major_groups_kernel = {{.*}}sg_layout = [1, 4, 4]
-// CHECK-SAME: threads = [256, 1, 1]
+// CHECK: row_major_groups_kernel = {{.*}}sg_layout = [1, 1, 4]
+// CHECK-SAME: threads = [64, 1, 1]
 // CHECK-LABEL: func.func @row_major_groups
 func.func @row_major_groups(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z: tensor<4x128x2xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
@@ -258,8 +261,8 @@ func.func @row_major_groups(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z
 // -----
 
 // Producer indexing maps must preserve the source axis through a transpose.
-// CHECK: transposed_parameter_kernel = {{.*}}sg_layout = [1, 4, 1]
-// CHECK-SAME: threads = [64, 1, 1]
+// CHECK: transposed_parameter_kernel = {{.*}}sg_layout = [1, 1, 2]
+// CHECK-SAME: threads = [32, 1, 1]
 // CHECK-LABEL: func.func @transposed_parameter
 func.func @transposed_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z: tensor<4x128xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
@@ -288,8 +291,8 @@ func.func @transposed_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>
 // -----
 
 // Rank-reducing slices and tensor casts must not hide the N-contiguous source.
-// CHECK: sliced_parameter_kernel = {{.*}}sg_layout = [1, 4, 1]
-// CHECK-SAME: threads = [64, 1, 1]
+// CHECK: sliced_parameter_kernel = {{.*}}sg_layout = [1, 1, 2]
+// CHECK-SAME: threads = [32, 1, 1]
 // CHECK-LABEL: func.func @sliced_parameter
 func.func @sliced_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %source: tensor<1x4x128xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
@@ -317,16 +320,16 @@ func.func @sliced_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %s
 
 // -----
 
-// Grow a 32-wide WG tile to 64 as well: the SG must never exceed its WG.
-// CHECK: n_tail_kernel = {{.*}}sg_layout = [1, 4, 1]
-// CHECK-SAME: threads = [64, 1, 1]
+// A 32-wide WG tile covers the i4 row load: the SG must never exceed its WG.
+// CHECK: n_tail_kernel = {{.*}}sg_layout = [1, 1, 1]
+// CHECK-SAME: threads = [16, 1, 1]
 // CHECK-LABEL: func.func @n_tail
-// CHECK: scf.forall {{.*}}to (96, %{{.*}}, 4) step (64, 32, 1)
+// CHECK: scf.forall {{.*}}to (96, %{{.*}}, 4) step (32, 32, 1)
 // CHECK: return {{.*}} : tensor<?x96xf16>
 // PAD-LABEL: func.func @n_tail
 // PAD: linalg.matmul
-// PAD-SAME: tensor<32x64xf16>, tensor<64x64xf16>
-// PAD-SAME: tensor<32x64xf32>
+// PAD-SAME: tensor<32x64xf16>, tensor<32x64xf16>
+// PAD-SAME: tensor<32x32xf32>
 // PAD: return {{.*}} : tensor<?x96xf16>
 func.func @n_tail(%a: tensor<?x128xf16>, %w: tensor<4x96x128xf16>, %z: tensor<4x96xi4>, %offs: tensor<4xi32>) -> tensor<?x96xf16> {
   %c0 = arith.constant 0 : index
@@ -353,8 +356,8 @@ func.func @n_tail(%a: tensor<?x128xf16>, %w: tensor<4x96x128xf16>, %z: tensor<4x
 // -----
 
 // Reassociation and trailing unit dimensions preserve contiguous N storage.
-// CHECK: reshaped_parameter_kernel = {{.*}}sg_layout = [1, 4, 1]
-// CHECK-SAME: threads = [64, 1, 1]
+// CHECK: reshaped_parameter_kernel = {{.*}}sg_layout = [1, 1, 2]
+// CHECK-SAME: threads = [32, 1, 1]
 // CHECK-LABEL: func.func @reshaped_parameter
 func.func @reshaped_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %source: tensor<1x4x128xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
@@ -383,8 +386,8 @@ func.func @reshaped_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, 
 // -----
 
 // A strided slice gathers rather than loading a contiguous N block.
-// CHECK: strided_parameter_kernel = {{.*}}sg_layout = [1, 4, 4]
-// CHECK-SAME: threads = [256, 1, 1]
+// CHECK: strided_parameter_kernel = {{.*}}sg_layout = [1, 1, 4]
+// CHECK-SAME: threads = [64, 1, 1]
 // CHECK-LABEL: func.func @strided_parameter
 func.func @strided_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %source: tensor<4x256xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
@@ -412,8 +415,8 @@ func.func @strided_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %
 // -----
 
 // Padding a unit N dimension must keep its subgroup-layout position.
-// CHECK: unit_n_kernel = {{.*}}sg_layout = [1, 4, 1]
-// CHECK-SAME: threads = [64, 1, 1]
+// CHECK: unit_n_kernel = {{.*}}sg_layout = [1, 1, 1]
+// CHECK-SAME: threads = [16, 1, 1]
 // CHECK-LABEL: func.func @unit_n
 // CHECK: scf.forall {{.*}}step (64, 1)
 // CHECK: return {{.*}} : tensor<?x1xf16>
@@ -442,8 +445,8 @@ func.func @unit_n(%a: tensor<?x128xf16>, %w: tensor<4x1x128xf16>, %z: tensor<4x1
 // -----
 
 // N-contiguous i8 inputs require 32-element subgroup block-load widths.
-// CHECK: n_contiguous_i8_kernel = {{.*}}sg_layout = [1, 4, 2]
-// CHECK-SAME: threads = [128, 1, 1]
+// CHECK: n_contiguous_i8_kernel = {{.*}}sg_layout = [1, 1, 2]
+// CHECK-SAME: threads = [32, 1, 1]
 // CHECK-LABEL: func.func @n_contiguous_i8
 // CHECK: scf.forall {{.*}}step (64, 32, 1)
 func.func @n_contiguous_i8(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z: tensor<4x128xi8>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
