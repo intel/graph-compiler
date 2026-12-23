@@ -1,8 +1,15 @@
 set(portable_sources Preprocessing.cpp)
 list(APPEND portable_sources SPIRVPipeline.cpp)
-list(APPEND portable_libs MLIRBufferizationPipelines MLIRGPUToSPIRV
-     MLIRMathToSPIRV MLIRReconcileUnrealizedCasts MLIRSCFToControlFlow
-     MLIRSPIRVTarget MLIRSPIRVTransforms)
+list(
+  APPEND
+  portable_libs
+  MLIRBufferizationPipelines
+  MLIRGPUToSPIRV
+  MLIRMathToSPIRV
+  MLIRReconcileUnrealizedCasts
+  MLIRSCFToControlFlow
+  MLIRSPIRVTarget
+  MLIRSPIRVTransforms)
 
 gc_set_mlir_link_components(portable_mlir_libs ${portable_libs})
 if(NOT GC_DYLINK OR NOT GC_ENABLE_XEGPU)

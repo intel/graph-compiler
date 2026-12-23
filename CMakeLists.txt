@@ -30,7 +30,8 @@ option(GC_ENABLE_TEST "Build the tests" ON)
 option(GC_ENABLE_TOOLS "Build the tools" ON)
 option(GC_ENABLE_OPT "Build gc-opt" ${GC_ENABLE_TOOLS})
 option(GC_ENABLE_ZE "Build Level Zero GPU runtime" ON)
-option(GC_ENABLE_GENERIC_SPIRV "Build the generic SPIR-V GPU lowering target" OFF)
+option(GC_ENABLE_GENERIC_SPIRV "Build the generic SPIR-V GPU lowering target"
+       OFF)
 cmake_dependent_option(GC_ENABLE_PYTHON_BINDINGS "Build Python bindings" ON
                        "GC_ENABLE_ZE" OFF)
 option(GC_DYLINK "Link dynamic libraries of LLVM and MLIR" OFF)
