@@ -125,7 +125,7 @@ func.func @regular_wide(%a: tensor<64x128xf16>, %w: tensor<128x96xf16>) -> tenso
 // CHECK: n_contiguous_kernel = {{.*}}sg_layout = [1, 4, 1]
 // CHECK-SAME: threads = [64, 1, 1]
 // CHECK-LABEL: func.func @n_contiguous
-// CHECK: scf.forall {{.*}}step (1, 32, 64)
+// CHECK: scf.forall {{.*}}step (64, 32, 1)
 // CHECK: linalg.matmul
 // CHECK-SAME: gc.tiling.wg_tile_sizes = array<i64: 32, 64, 64>
 func.func @n_contiguous(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z: tensor<4x128xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
@@ -156,7 +156,7 @@ func.func @n_contiguous(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z: te
 // CHECK: k_contiguous_kernel = {{.*}}sg_layout = [1, 4, 4]
 // CHECK-SAME: threads = [256, 1, 1]
 // CHECK-LABEL: func.func @k_contiguous
-// CHECK: scf.forall {{.*}}step (1, 32, 64)
+// CHECK: scf.forall {{.*}}step (64, 32, 1)
 func.func @k_contiguous(%a: tensor<?x128xf16>, %w: tensor<4x128x128xi4>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
   %zero = arith.constant 0.0 : f16
@@ -184,7 +184,7 @@ func.func @k_contiguous(%a: tensor<?x128xf16>, %w: tensor<4x128x128xi4>, %offs: 
 // CHECK: wide_kernel = {{.*}}sg_layout = [1, 4, 4]
 // CHECK-SAME: threads = [256, 1, 1]
 // CHECK-LABEL: func.func @wide
-// CHECK: scf.forall {{.*}}step (1, 32, 64)
+// CHECK: scf.forall {{.*}}step (64, 32, 1)
 func.func @wide(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
   %zero = arith.constant 0.0 : f16
@@ -203,7 +203,7 @@ func.func @wide(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %offs: tensor<
 // CHECK: strided_groups_kernel = {{.*}}sg_layout = [1, 4, 1]
 // CHECK-SAME: threads = [64, 1, 1]
 // CHECK-LABEL: func.func @strided_groups
-// CHECK: scf.forall {{.*}}step (1, 32, 64)
+// CHECK: scf.forall {{.*}}step (64, 32, 1)
 func.func @strided_groups(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %zbuf: memref<4x128x2xi4, strided<[256, 1, 128]>>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
   %zero = arith.constant 0.0 : f16
@@ -321,7 +321,7 @@ func.func @sliced_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %s
 // CHECK: n_tail_kernel = {{.*}}sg_layout = [1, 4, 1]
 // CHECK-SAME: threads = [64, 1, 1]
 // CHECK-LABEL: func.func @n_tail
-// CHECK: scf.forall {{.*}}to (4, %{{.*}}, 96) step (1, 32, 64)
+// CHECK: scf.forall {{.*}}to (96, %{{.*}}, 4) step (64, 32, 1)
 // CHECK: return {{.*}} : tensor<?x96xf16>
 // PAD-LABEL: func.func @n_tail
 // PAD: linalg.matmul
@@ -415,7 +415,7 @@ func.func @strided_parameter(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %
 // CHECK: unit_n_kernel = {{.*}}sg_layout = [1, 4, 1]
 // CHECK-SAME: threads = [64, 1, 1]
 // CHECK-LABEL: func.func @unit_n
-// CHECK: scf.forall {{.*}}step (1, 64)
+// CHECK: scf.forall {{.*}}step (64, 1)
 // CHECK: return {{.*}} : tensor<?x1xf16>
 func.func @unit_n(%a: tensor<?x128xf16>, %w: tensor<4x1x128xf16>, %z: tensor<4x1xi4>, %offs: tensor<4xi32>) -> tensor<?x1xf16> {
   %c0 = arith.constant 0 : index
@@ -445,7 +445,7 @@ func.func @unit_n(%a: tensor<?x128xf16>, %w: tensor<4x1x128xf16>, %z: tensor<4x1
 // CHECK: n_contiguous_i8_kernel = {{.*}}sg_layout = [1, 4, 2]
 // CHECK-SAME: threads = [128, 1, 1]
 // CHECK-LABEL: func.func @n_contiguous_i8
-// CHECK: scf.forall {{.*}}step (1, 32, 64)
+// CHECK: scf.forall {{.*}}step (64, 32, 1)
 func.func @n_contiguous_i8(%a: tensor<?x128xf16>, %w: tensor<4x128x128xf16>, %z: tensor<4x128xi8>, %offs: tensor<4xi32>) -> tensor<?x128xf16> {
   %c0 = arith.constant 0 : index
   %zero = arith.constant 0.0 : f16

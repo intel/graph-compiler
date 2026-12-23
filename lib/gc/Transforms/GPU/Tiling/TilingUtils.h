@@ -362,6 +362,11 @@ public:
   SmallVector<size_t> tiles{};
   SmallVector<size_t> sgTiles{};
   SmallVector<bool> reductions{};
+  // Order of the work-group loop dimensions, as a permutation of the
+  // iteration dimensions (see SCFTilingOptions::setInterchange). Empty keeps
+  // the iteration order. The kernel outlining maps the first loop dimension
+  // to block x, the second to block y and the third to block z.
+  SmallVector<int64_t> interchange{};
 
   Target(func::FuncOp fn)
       : kernelName(fn.getName()), fn(fn), rw(fn), devAttrs(fn),
@@ -407,6 +412,7 @@ public:
     tiles.resize(0);
     sgTiles.resize(0);
     reductions.resize(0);
+    interchange.clear();
 
     // Set the insertion point before the op so that helper ops emitted for
     // dynamic dims (e.g. tensor.dim) dominate their uses.
@@ -1174,6 +1180,8 @@ protected:
       }
       opts.tilingOptions.setReductionDims(reductionDims);
     }
+    if (tg.level == Level::WG && !tg.interchange.empty())
+      opts.tilingOptions.setInterchange(tg.interchange);
     {
       OpFoldResult zero = tg.rw.getIndexAttr(0);
       opts.tilingOptions.setTileSizes(
