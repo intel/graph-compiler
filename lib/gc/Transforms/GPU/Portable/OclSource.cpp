@@ -822,7 +822,7 @@ struct ConvertOclSource
 } // namespace
 
 void populateOpenCLPipeline(OpPassManager &pm,
-                                    const GPUPipelineOptions &options) {
+                            const GPUPipelineOptions &options) {
   populatePortablePreprocessingPipeline(pm);
   pm.addPass(std::make_unique<ConvertOclSource>());
   pm.addNestedPass<func::FuncOp>(createGpuAsyncRegionPass());

@@ -99,7 +99,8 @@ endif()
 # All common options, includes etc. are added to this interface target.
 add_library(GcInterface INTERFACE)
 target_compile_features(GcInterface INTERFACE cxx_std_17)
-target_compile_definitions(GcInterface INTERFACE GC_ENABLE_OCL=$<BOOL:${GC_ENABLE_OCL}>)
+target_compile_definitions(GcInterface
+                           INTERFACE GC_ENABLE_OCL=$<BOOL:${GC_ENABLE_OCL}>)
 target_include_directories(
   GcInterface
   INTERFACE $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
