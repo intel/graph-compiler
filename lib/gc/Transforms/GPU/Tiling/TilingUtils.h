@@ -253,7 +253,7 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
   // `broadcast`: some producer on the way to `input` reuses the value along a
   // loop that the value has no dim for. E.g. in `w[k, n] - zp[n]`, zp has no
   // k dim, so a [K, N] tile of w needs only a single [1, N] row of zp.
-  using Item = std::tuple<Value, unsigned, bool>; // (value, dim, broadcast)
+  using Item = std::tuple<Value, unsigned, unsigned>; // (value, dim, broadcast)
   SmallVector<Item> worklist{{input, inputDim, false}};
   llvm::SmallDenseSet<Item, 16> visited;
   size_t width = 1;
