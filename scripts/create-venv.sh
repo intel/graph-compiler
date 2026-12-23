@@ -20,7 +20,7 @@ set -e
 : ${PROJECT_DIR:="$(cd "$(dirname "$0")/.." && pwd)"}
 . "$PROJECT_DIR/scripts/utils.sh"
 : ${LLVM_TAG:="$(head -n1 "$PROJECT_DIR/cmake/llvm-version.txt")"}
-: ${NANOBIND:="$(curl -fsSL "https://raw.githubusercontent.com/llvm/llvm-project/${LLVM_TAG}/mlir/python/requirements.txt" | tr -d ' ' | grep -E '^nanobind')"}
+: ${NANOBIND:="$(curl -fsSL "https://raw.githubusercontent.com/dchigarev/llvm-project/${LLVM_TAG}/mlir/python/requirements.txt" | tr -d ' ' | grep -E '^nanobind')"}
 : "${NANOBIND:?Failed to get nanobind version for LLVM $LLVM_TAG}"
 
 create() {

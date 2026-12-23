@@ -70,7 +70,7 @@ fi
 : ${GC_EXTERNALS_DIR:="$PROJECT_DIR/externals"}
 GC_EXTERNALS_DIR=$(abspath "$GC_EXTERNALS_DIR")
 
-: ${LLVM_URL:='https://github.com/llvm/llvm-project.git'}
+: ${LLVM_URL:='https://github.com/dchigarev/llvm-project.git'}
 : ${LLVM_TAG:=$(head -n1 "$PROJECT_DIR/cmake/llvm-version.txt")}
 : ${LLVM_DIR:="$GC_EXTERNALS_DIR/llvm-project"}
 : ${LLVM_BUILD_TYPE:=$GC_BUILD_TYPE}
