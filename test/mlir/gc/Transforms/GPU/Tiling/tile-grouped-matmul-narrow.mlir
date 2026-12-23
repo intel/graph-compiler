@@ -125,7 +125,7 @@ func.func @regular_wide(%a: tensor<64x128xf16>, %w: tensor<128x96xf16>) -> tenso
 // The i32 expert offsets must not hide the i4 parameter's 32-wide N load.
 // Dequantized weights: the subgroups split the WG tile along N only, so that
 // each dequantizes only its own columns.
-// CHECK: n_contiguous_kernel = {{.*}}sg_layout = [1, 1, 2]
+// CHECK: n_contiguous_kernel = {a_load_width = 32 : i64, sg_layout = [1, 1, 2]
 // CHECK-SAME: threads = [32, 1, 1]
 // CHECK-LABEL: func.func @n_contiguous
 // CHECK: scf.forall {{.*}}step (64, 16, 1)

@@ -23,6 +23,9 @@ struct TileGroupedMatmul final
   static constexpr size_t kReductionTile = 64;
   // Row tile of a grouped matmul with dequantized weights
   static constexpr size_t kDequantRowTile = 16;
+  // Block width of the x loads of a grouped matmul with dequantized weights:
+  // 32 f16 elements, the widest 2D block load.
+  static constexpr size_t kALoadWidth = 32;
 
   bool isSupportedOp(TilingInterface ti) override {
     return isa<linalgx::GroupedMatmulOp>(ti) || isMatmulOp(ti);
@@ -73,7 +76,11 @@ struct TileGroupedMatmul final
     // FIXME: we should select the row-tile size in runtime based on the expert size
     if (dequantized && tg.tiles[GMM::kMDim] > kDequantRowTile)
       tg.tiles[GMM::kMDim] = kDequantRowTile;
-    if (dequantized) tg.sgTiles[GMM::kMDim] = tg.tiles[GMM::kMDim];
+    if (!dequantized) return;
+    tg.sgTiles[GMM::kMDim] = tg.tiles[GMM::kMDim];
+    // Each subgroup then loads the x tile of all the rows: let it load x in
+    // [rows, 32] blocks, see SetLayouts.
+    tg.kernelAttrs.setALoadWidth(kALoadWidth);
   }
 
   // The value is computed by a parallel linalg.generic, e.g. a dequantization

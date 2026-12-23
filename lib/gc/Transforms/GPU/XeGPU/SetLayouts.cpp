@@ -103,6 +103,60 @@ template <typename OpTy> struct StorePattern : OpRewritePattern<OpTy> {
   }
 };
 
+// For kernels with the `a_load_width` attribute W, gives the loads of the
+// dpas A operand an [R, W] instruction block instead of the [8, 16] block of
+// the dpas:
+//
+//   %a = xegpu.load_nd %t <{layout = <sg_layout, sg_data, inst_data = [R, W]>}>
+//   xegpu.dpas %a, ... <{layout_a = <sg_layout, sg_data>, ...}>
+//
+// Each subgroup then loads its [R, K] tile of A in K / W 2D block loads
+// instead of R / 8 * K / 16 ones. Layout propagation keeps the layout of the
+// load and resolves the conflict with the dpas layout; the two layouts only
+// differ in their instruction blocks, so the conversion stays in registers.
+//
+// Applies to a 16-bit load of R <= 32 rows (the 2D block height limit), R a
+// multiple of 8, used only as the A operand of dpas ops that share one layout
+// in which each subgroup takes all R rows.
+static void setALoadLayouts(Operation *root) {
+  root->walk([](xegpu::LoadNdOp load) {
+    if (load.getLayoutAttr()) return;
+    auto fn = load->getParentOfType<gpu::GPUFuncOp>();
+    if (!fn) return;
+    std::optional<size_t> width =
+        KernelAttrs(load, fn.getName().str()).getALoadWidth();
+    if (!width) return;
+    auto ty = dyn_cast<VectorType>(load.getType());
+    if (!ty || ty.getRank() != 2 ||
+        !(ty.getElementType().isF16() || ty.getElementType().isBF16()))
+      return;
+    int64_t rows = ty.getDimSize(0), cols = ty.getDimSize(1);
+    auto w = static_cast<int64_t>(*width);
+    if (w % 16 || w > 32 || rows > 32 || rows % 8 || cols % w) return;
+
+    xegpu::LayoutAttr layoutA;
+    for (Operation *user : load->getUsers()) {
+      auto dpas = dyn_cast<xegpu::DpasOp>(user);
+      if (!dpas || dpas.getLhs() != load.getResult()) return;
+      auto la = dyn_cast_or_null<xegpu::LayoutAttr>(dpas.getLayoutAAttr());
+      if (!la || la.getInstData() || (layoutA && la != layoutA)) return;
+      layoutA = la;
+    }
+    if (!layoutA) return;
+    auto sgData = layoutA.getSgData();
+    if (!sgData || sgData.size() != 2 || sgData[0] != rows || sgData[1] % w)
+      return;
+
+    MLIRContext *ctx = load.getContext();
+    SmallVector<int32_t> instData{static_cast<int32_t>(rows),
+                                  static_cast<int32_t>(w)};
+    load.setLayoutAttr(xegpu::LayoutAttr::get(
+        ctx, layoutA.getSgLayout(), sgData,
+        DenseI32ArrayAttr::get(ctx, instData), /*lane_layout=*/nullptr,
+        /*lane_data=*/nullptr, /*order=*/nullptr));
+  });
+}
+
 struct SetLayouts final : ::mlir::gc::impl::SetLayoutsBase<SetLayouts> {
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
@@ -111,6 +165,8 @@ struct SetLayouts final : ::mlir::gc::impl::SetLayoutsBase<SetLayouts> {
     patterns.add<StorePattern<xegpu::StoreScatterOp>>(&getContext());
     if (failed(applyPatternsGreedily(getOperation(), std::move(patterns))))
       signalPassFailure();
+    // After DpasPattern: uses the layouts of the dpas ops.
+    setALoadLayouts(getOperation());
   }
 };
 

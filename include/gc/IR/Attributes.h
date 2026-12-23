@@ -322,6 +322,12 @@ struct KernelAttrs : public GcAttrs<const char *, StringRef> {
     set(SG_SIZE, static_cast<T>(sgSize));
   }
 
+  // Width of the 2D blocks that the dpas A operand is loaded in, when each
+  // subgroup should load it in blocks wider than the dpas ones (see the
+  // SetLayouts pass).
+  std::optional<size_t> getALoadWidth() { return get<size_t>(A_LOAD_WIDTH); }
+  void setALoadWidth(size_t width) { set(A_LOAD_WIDTH, width); }
+
 private:
   static constexpr char TILES[] = "tiles";
   static constexpr char THREADS[] = "threads";
@@ -332,6 +338,7 @@ private:
   static constexpr char ARGS_MAP[] = "args_map";
   static constexpr char ARG_SIZES[] = "arg_sizes";
   static constexpr char BLOCKS[] = "blocks";
+  static constexpr char A_LOAD_WIDTH[] = "a_load_width";
 };
 } // namespace mlir::gc
 
