@@ -48,6 +48,9 @@ public:
   Event *memcpy(const void *src, void *dst, size_t size, Event *const *deps,
                 uint32_t nDeps) override;
   void wait(Event *const *events, uint32_t nEvents) override;
+  std::unique_ptr<GpuRuntimeProfiler> createProfiler() const override;
+  // Whether ptr is device or shared memory of this device.
+  bool isDevicePtr(const void *ptr) const;
 
 private:
   struct Impl;

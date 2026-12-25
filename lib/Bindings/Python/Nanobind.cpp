@@ -7,19 +7,26 @@
 
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include <llvm/ADT/SmallVector.h>
 #include <llvm/Support/MathExtras.h>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/string_view.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
 #include "gc/GpuCompiler.h"
 #include "gc/Runtime/ZeGpuRuntime.h"
+#include "gc/Utils/Misc.h"
 
 namespace nb = nanobind;
 using namespace gc::gpu;
@@ -56,6 +63,64 @@ static ZeGpuRuntime *getRuntime() {
   if (auto runtime = ZeGpuRuntime::get()) return runtime;
   throw std::runtime_error("No suitable GPU device found");
 }
+
+struct Profiler {
+  // Kind, name, begin, end
+  using Events = std::vector<
+      std::tuple<std::string_view, std::string, uint64_t, uint64_t>>;
+
+  // Set while profiling is active. Must outlive impl, which reports to it.
+  std::optional<Events> events;
+  std::unique_ptr<GpuRuntimeProfiler> impl;
+
+  // Returns the profiler of the current thread or nullptr if disabled.
+  static Profiler *get() {
+    // Checked here to not initialize the runtime if profiling is disabled.
+    thread_local Profiler profiler{std::nullopt,
+                                   gcGetEnv<bool>("GC_GPURT_PROFILE")
+                                       ? getRuntime()->createProfiler()
+                                       : nullptr};
+    return profiler.impl ? &profiler : nullptr;
+  }
+
+  // start() and stop() run without the GIL.
+  uint64_t start() {
+    if (events)
+      throw std::runtime_error("Profiling is already active on this thread");
+    auto time = impl->start([this](const GpuRuntimeEvent &event) {
+      events->emplace_back(kindName(event.kind), event.name, event.begin,
+                           event.end);
+    });
+    events.emplace();
+    return time;
+  }
+
+  std::tuple<uint64_t, Events> stop() {
+    if (!events)
+      throw std::runtime_error("Profiling is not active on this thread");
+    auto time = impl->stop();
+    return {time, *std::exchange(events, std::nullopt)};
+  }
+
+private:
+  static std::string_view kindName(GpuRuntimeEvent::Kind kind) {
+    switch (kind) {
+    case GpuRuntimeEvent::Kind::KernelCreate:
+      return "KernelCreate";
+    case GpuRuntimeEvent::Kind::KernelLaunch:
+      return "KernelLaunch";
+    case GpuRuntimeEvent::Kind::KernelRun:
+      return "KernelRun";
+    case GpuRuntimeEvent::Kind::MemoryAlloc:
+      return "MemoryAlloc";
+    case GpuRuntimeEvent::Kind::MemoryCopy:
+      return "MemoryCopy";
+    case GpuRuntimeEvent::Kind::MemoryFree:
+      return "MemoryFree";
+    }
+    return {};
+  }
+};
 
 struct Usm {
   void *ptr{nullptr};
@@ -202,17 +267,10 @@ private:
 struct GpuModule {
   GpuModule(FutureProgram &&prog) : prog(std::move(prog)) {}
 
-  Program *program() {
-    if (std::holds_alternative<FutureProgram>(prog)) {
-      std::shared_ptr<Program> p = std::get<FutureProgram>(prog).get();
-      prog = p;
-      return p.get();
-    }
-    return std::get<std::shared_ptr<Program>>(prog).get();
-  }
+  Program *program() const { return prog.get().get(); }
 
 private:
-  std::variant<FutureProgram, std::shared_ptr<Program>> prog;
+  FutureProgram prog;
 };
 
 NB_MODULE(graph_compiler, m) {
@@ -230,8 +288,10 @@ NB_MODULE(graph_compiler, m) {
              GpuCompiler::Options opts;
              opts.wait = true;
              opts.dump = dump;
+             auto src = mlir.c_str();
+             nb::gil_scoped_release release;
              return GpuModule{
-                 GpuCompiler::get().compile<ZeGpuRuntime>(mlir.c_str(), opts)};
+                 GpuCompiler::get().compile<ZeGpuRuntime>(src, opts)};
            }),
            nb::arg("mod"), nb::arg("dump") = false)
 
@@ -240,9 +300,27 @@ NB_MODULE(graph_compiler, m) {
         llvm::SmallVector<nb::object> tensors;
         llvm::SmallVector<nb::object> cpus;
         SmallBuilder<> builder;
+        nb::object device; // Set if any tensor is accessed in place
 
         for (size_t i = 0; i < args.size(); ++i) {
           nb::object arg = args[i];
+          // Avoid copy if the tensor is already on the device and contiguous
+          if (isTensor(arg) && nb::cast<bool>(arg.attr("is_contiguous")())) {
+            auto addr = nb::cast<uintptr_t>(arg.attr("data_ptr")());
+            auto *ptr = reinterpret_cast<void *>(addr);
+            // 2D block load/store requires a 64-byte aligned base address
+            if (addr % 64 == 0 && getRuntime()->isDevicePtr(ptr)) {
+              auto dim = [&](const char *name) {
+                return [&arg, name](unsigned axis) {
+                  return nb::cast<int64_t>(arg.attr(name)(axis));
+                };
+              };
+              builder.storeMemref(ptr, nb::cast<unsigned>(arg.attr("dim")()),
+                                  dim("size"), dim("stride"));
+              device = arg.attr("device");
+              continue;
+            }
+          }
           Usm *usm;
           if (isArray(arg) || isTensor(arg)) {
             nb::object cpu =
@@ -257,6 +335,10 @@ NB_MODULE(graph_compiler, m) {
           builder.storeMemref(usm->ptr, usm->rank(), usm->shape.data(),
                               usm->strides.data());
         }
+
+        // PyTorch may still be writing the tensors in its own queue.
+        if (device.is_valid())
+          nb::module_::import_("torch").attr("xpu").attr("synchronize")(device);
 
         {
           nb::gil_scoped_release release;
@@ -284,4 +366,22 @@ NB_MODULE(graph_compiler, m) {
            "Copy storage with an explicit logical shape and element strides.")
       .def("to", &Usm::to, nb::arg("tensor"),
            "Copy the data from USM to the given tensor.");
+
+  nb::class_<Profiler>(m, "GpuRuntimeProfiler")
+      .def_static(
+          "get", &Profiler::get, nb::rv_policy::reference,
+          "Return the profiler of the current thread or None if profiling "
+          "is disabled. Must be used on this thread only.")
+      .def_prop_ro(
+          "active", [](const Profiler &p) { return p.events.has_value(); },
+          "Whether a session is active on the current thread.")
+      .def("start", &Profiler::start, nb::call_guard<nb::gil_scoped_release>(),
+           "Start a session on the current thread and return the start time.")
+      .def("stop", &Profiler::stop, nb::call_guard<nb::gil_scoped_release>(),
+           "Stop the session and return the end time and the list of "
+           "(kind, name, begin, end) events.")
+      .def(
+          "flush_cache", [](Profiler &p) { p.impl->flushCache(); },
+          nb::call_guard<nb::gil_scoped_release>(),
+          "Evict the device cache. Call it after stop().");
 }

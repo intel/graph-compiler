@@ -14,7 +14,11 @@ execute_process(
   OUTPUT_VARIABLE nanobind_ROOT)
 find_package(nanobind CONFIG REQUIRED)
 
-if(NOT MSVC)
+if(MSVC)
+  # HandleLLVMOptions removes the default /EHsc. Without it, destructors do not
+  # run on throw, e.g. gil_scoped_release does not reacquire the GIL.
+  add_compile_options(/EHsc)
+else()
   add_compile_options(-Wno-error=cast-qual -Wno-error=missing-declarations
                       -Wno-switch-default)
 endif()
@@ -30,6 +34,8 @@ set(GC_PYTHON_OUTPUT_DIR
 set_target_properties(graph_compiler PROPERTIES LIBRARY_OUTPUT_DIRECTORY
                                                 ${GC_PYTHON_OUTPUT_DIR})
 if(NOT GC_PYTHON_OUTPUT_DIR STREQUAL "${PROJECT_SOURCE_DIR}/python/src")
-  configure_file(${PROJECT_SOURCE_DIR}/python/src/__init__.py
-                 ${GC_PYTHON_OUTPUT_DIR}/__init__.py COPYONLY)
+  foreach(file __init__.py profiler.py)
+    configure_file(${PROJECT_SOURCE_DIR}/python/src/${file}
+                   ${GC_PYTHON_OUTPUT_DIR}/${file} COPYONLY)
+  endforeach()
 endif()
