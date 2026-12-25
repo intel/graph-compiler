@@ -1,5 +1,8 @@
 @PACKAGE_INIT@
 
+set(GraphCompiler_ENABLE_XEGPU @GC_ENABLE_XEGPU@)
+set(GraphCompiler_ENABLE_GENERIC_SPIRV @GC_ENABLE_GENERIC_SPIRV@)
+
 include(CMakeFindDependencyMacro)
 
 find_dependency(MLIR REQUIRED CONFIG)

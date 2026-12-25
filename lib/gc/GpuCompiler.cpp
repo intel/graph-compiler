@@ -53,10 +53,18 @@ struct GpuCompiler::Impl {
     mlir::gc::GPUPipelineOptions pipelineOpts;
     pipelineOpts.enableAttentionPrefetch = true;
     mlir::PassManager pm(ctx.get());
-    mlir::gc::populateGPUPipeline(pm, pipelineOpts);
+#if GC_ENABLE_GENERIC_SPIRV || !GC_ENABLE_XEGPU
+    if (mlir::succeeded(mlir::gc::populateGPUPipeline(pm, pipelineOpts))) {
+      mlir::DialectRegistry deps;
+      pm.getDependentDialects(deps);
+      ctx->appendDialectRegistry(deps);
+    }
+#else
+    (void)mlir::gc::populateGPUPipeline(pm, pipelineOpts);
     mlir::DialectRegistry deps;
     pm.getDependentDialects(deps);
     ctx->appendDialectRegistry(deps);
+#endif
     ctx->loadAllAvailableDialects();
   }
 
@@ -102,6 +110,9 @@ private:
                               const Options &o) {
     p.arch = o.arch;
     p.igcCmdOptions = o.igcOpts;
+#if GC_ENABLE_GENERIC_SPIRV
+    p.target = o.target;
+#endif
     p.wait = o.wait;
   }
 
@@ -142,7 +153,14 @@ private:
       llvm::raw_string_ostream dumpStream(dump);
       if (dumpMode > 1) pipelineOpts.dumpStream = &dumpStream;
       mlir::PassManager pm(mod->getContext());
-      mlir::gc::populateGPUPipeline(pm, pipelineOpts);
+#if GC_ENABLE_GENERIC_SPIRV || !GC_ENABLE_XEGPU
+      if (mlir::failed(mlir::gc::populateGPUPipeline(pm, pipelineOpts))) {
+        gcLogE("Requested GPU lowering target is disabled.");
+        return;
+      }
+#else
+      (void)mlir::gc::populateGPUPipeline(pm, pipelineOpts);
+#endif
       if (mlir::failed(pm.run(*mod))) {
         gcLogE("GPU pipeline failed.");
         return;
