@@ -12,9 +12,14 @@ class FakeProfiler:
     def __init__(self):
         self.active = False
         self.sessions = 0
+        self.flushes = []
 
     def get(self):
         return self
+
+    def flush_cache(self):
+        assert not self.active
+        self.flushes.append(self.sessions)
 
     def start(self):
         assert not self.active
@@ -37,7 +42,7 @@ class FakeProfiler:
 def module(monkeypatch):
     from graph_compiler import profiler
 
-    for name in ("FILE", "DIR", "ITERS", "WARMUP"):
+    for name in ("FILE", "DIR", "ITERS", "WARMUP", "FLUSH"):
         monkeypatch.delenv(f"GC_GPURT_PROFILE_{name}", raising=False)
     return profiler
 
@@ -91,6 +96,24 @@ def test_invalid_iterations(module, fake, args):
     with pytest.raises(ValueError):
         module.profile(calls.append, **args)(1)
     assert not calls
+
+
+@pytest.mark.parametrize(
+    "env,args,flushes",
+    [
+        (None, {}, []),
+        ("", {}, []),
+        ("0", {}, []),
+        ("1", {}, [0, 1, 2]),
+        ("1", {"flush_cache": False}, []),
+        (None, {"flush_cache": True}, [0, 1, 2]),
+    ],
+)
+def test_flush_cache(module, fake, monkeypatch, env, args, flushes):
+    if env is not None:
+        monkeypatch.setenv("GC_GPURT_PROFILE_FLUSH", env)
+    module.profile(iters=2, warmup=1, **args)(lambda: None)()
+    assert fake.flushes == flushes
 
 
 @pytest.mark.parametrize(
@@ -294,6 +317,11 @@ for event in events:
     kind, name, begin, end = event
     assert name or not kind.startswith("Kernel"), event
     assert start - tolerance <= begin <= end <= stop + tolerance, (start, event, stop)
+
+profiler.start()
+profiler.flush_cache()
+_, events = profiler.stop()
+assert not events, events
 """,
         "1",
     )
@@ -322,6 +350,39 @@ for a, copied in (aligned, False), (base[1:].view(64, 64), True), (aligned.T, Tr
     _, events = profiler.stop()
     assert any(kind == "MemoryCopy" for kind, *_ in events) == copied, events
     assert torch.equal(out, a + b)
+""",
+        "1",
+    )
+
+
+@pytest.mark.gpu
+def test_gpu_flush_cache():
+    """The kernel runs longer after the flush."""
+    torch = pytest.importorskip("torch")
+    if not torch.xpu.is_available():
+        pytest.skip("No XPU device")
+    run_script(
+        ADD_MODULE.replace("64x64", "1024x1024")
+        + """
+from statistics import median
+
+import torch
+from graph_compiler.profiler import GpuRuntimeProfiler
+
+profiler = GpuRuntimeProfiler.get()
+a, b, out = (torch.ones(1024, 1024, device="xpu") for _ in range(3))
+
+def run(flush):
+    if flush:
+        profiler.flush_cache()
+    profiler.start()
+    module(a, b, out)
+    _, events = profiler.stop()
+    return sum(end - begin for kind, _, begin, end in events if kind == "KernelRun")
+
+run(False)
+warm, cold = (median(run(flush) for _ in range(20)) for flush in (False, True))
+assert cold > warm, (cold, warm)
 """,
         "1",
     )

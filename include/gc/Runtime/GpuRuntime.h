@@ -159,6 +159,10 @@ struct GpuRuntimeProfiler {
   // Wait for the events not yet waited for and call the callback for each.
   // The events must still be released by wait().
   virtual uint64_t stop() = 0;
+  // Evict the device cache, so that the next kernels start cold. Blocks until
+  // done and is not reported to the callback. Call it after stop(), otherwise
+  // the running kernels may refill the cache.
+  virtual void flushCache() = 0;
 };
 
 template <typename K, typename E, typename M> struct GpuRuntime {
@@ -196,6 +200,7 @@ template <typename K, typename E, typename M> struct GpuRuntime {
   virtual void wait(Event *const *events, uint32_t nEvents) = 0;
   // Returns nullptr if profiling is not supported by the runtime or the env var
   // GC_GPURT_PROFILE is not set.
+  // The profiler must not be used after the runtime is destroyed.
   virtual std::unique_ptr<GpuRuntimeProfiler> createProfiler() const {
     return nullptr;
   }

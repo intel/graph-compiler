@@ -227,9 +227,29 @@ uint64_t hostNowNs() {
       .count();
 }
 
+// Size of the largest cache that is not user-controlled, 0 if unknown.
+size_t maxCacheSize(ze_device_handle_t device) {
+  uint32_t n = 0;
+  ZE_CHECKR(zeDeviceGetCacheProperties(device, &n, nullptr),
+            "Failed to get the number of caches.");
+  ze_device_cache_properties_t cp{};
+  cp.stype = ZE_STRUCTURE_TYPE_DEVICE_CACHE_PROPERTIES;
+  llvm::SmallVector<ze_device_cache_properties_t> caches(n, cp);
+  ZE_CHECKR(zeDeviceGetCacheProperties(device, &n, caches.data()),
+            "Failed to get cache properties.");
+  size_t size = 0;
+  for (auto &c : caches)
+    if (!(c.flags & ZE_DEVICE_CACHE_PROPERTY_FLAG_USER_CONTROL))
+      size = std::max(size, c.cacheSize);
+  return size;
+}
+
 struct Profiler final : GpuRuntimeProfiler {
-  Profiler(const EventPool *pool, ze_device_handle_t device)
-      : pool(pool), device(device) {
+  Profiler(EventPool *pool, ze_device_handle_t device,
+           ze_context_handle_t context, ze_command_list_handle_t cmdList,
+           std::mutex &mux)
+      : pool(pool), device(device), context(context), cmdList(cmdList),
+        mux(mux) {
     ze_device_properties_t props{};
     // Unlike DEVICE_PROPERTIES, reports timerResolution in cycles/sec.
     props.stype = ZE_STRUCTURE_TYPE_DEVICE_PROPERTIES_1_2;
@@ -266,6 +286,34 @@ struct Profiler final : GpuRuntimeProfiler {
     return end;
   }
 
+  void flushCache() override {
+    auto size = maxCacheSize(device);
+    if (!size) {
+      gcLogE("The device reports no cache size, the cache is not flushed.");
+      return;
+    }
+    // Smaller fills, up to 3x the cache size, may leave a part of it cached.
+    size *= 4;
+    ze_device_mem_alloc_desc_t desc{};
+    desc.stype = ZE_STRUCTURE_TYPE_DEVICE_MEM_ALLOC_DESC;
+    void *ptr = nullptr;
+    ZE_CHECKR(zeMemAllocDevice(context, &desc, size, 64, device, &ptr),
+              "Failed to allocate ", size, " bytes to flush the cache.");
+    ze_event_handle_t ev = nullptr;
+    {
+      std::lock_guard<std::mutex> lock(mux);
+      ev = pool->get();
+      constexpr uint8_t zero = 0;
+      ZE_CHECKR(zeCommandListAppendMemoryFill(cmdList, ptr, &zero, sizeof(zero),
+                                              size, ev, 0, nullptr),
+                "Failed to fill the cache.");
+    }
+    hostSync(ev);
+    ZE_CHECKR(zeMemFree(context, ptr), "Failed to free memory: ", ptr);
+    std::lock_guard<std::mutex> lock(mux);
+    pool->release(ev);
+  }
+
   // Reports the signaled events and removes them from pending.
   // Must be called before the events are released.
   void report(llvm::ArrayRef<ze_event_handle_t> events) {
@@ -298,8 +346,11 @@ struct Profiler final : GpuRuntimeProfiler {
   }
 
   static inline thread_local Profiler *active = nullptr;
-  const EventPool *pool; // Identifies the profiled runtime
+  EventPool *pool; // Identifies the profiled runtime
   ze_device_handle_t device;
+  ze_context_handle_t context;
+  ze_command_list_handle_t cmdList;
+  std::mutex &mux; // Guards cmdList and pool
   uint64_t timerFreq;
   uint64_t kernelMask;
   // Valid bits common to the kernel and the global device timestamps.
@@ -549,7 +600,8 @@ void ZeGpuRuntime::wait(Event *const *events, uint32_t nEvents) {
 
 std::unique_ptr<GpuRuntimeProfiler> ZeGpuRuntime::createProfiler() const {
   if (!impl->profiling) return nullptr;
-  return std::make_unique<Profiler>(impl->eventPool.get(), impl->device);
+  return std::make_unique<Profiler>(impl->eventPool.get(), impl->device,
+                                    impl->context, impl->cmdList, impl->mux);
 }
 
 bool ZeGpuRuntime::isDevicePtr(const void *ptr) const {

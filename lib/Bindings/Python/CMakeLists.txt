@@ -14,7 +14,11 @@ execute_process(
   OUTPUT_VARIABLE nanobind_ROOT)
 find_package(nanobind CONFIG REQUIRED)
 
-if(NOT MSVC)
+if(MSVC)
+  # HandleLLVMOptions removes the default /EHsc. Without it, destructors do not
+  # run on throw, e.g. gil_scoped_release does not reacquire the GIL.
+  add_compile_options(/EHsc)
+else()
   add_compile_options(-Wno-error=cast-qual -Wno-error=missing-declarations
                       -Wno-switch-default)
 endif()

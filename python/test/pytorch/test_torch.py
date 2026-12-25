@@ -26,7 +26,7 @@ class TestModule(torch.nn.Module, abc.ABC):
         output = tuple(torch.zeros_like(o) for o in expect)
         gc_mod = self.gc(*input)
         case = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split()[0]
-        profile(gc_mod, name=case)(*input, *output)
+        profile(gc_mod, name=case, flush_cache=True)(*input, *output)
         for o, e in zip(output, expect):
             try:
                 passed = False

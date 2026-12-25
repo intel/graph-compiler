@@ -379,5 +379,9 @@ NB_MODULE(graph_compiler, m) {
            "Start a session on the current thread and return the start time.")
       .def("stop", &Profiler::stop, nb::call_guard<nb::gil_scoped_release>(),
            "Stop the session and return the end time and the list of "
-           "(kind, name, begin, end) events.");
+           "(kind, name, begin, end) events.")
+      .def(
+          "flush_cache", [](Profiler &p) { p.impl->flushCache(); },
+          nb::call_guard<nb::gil_scoped_release>(),
+          "Evict the device cache. Call it after stop().");
 }

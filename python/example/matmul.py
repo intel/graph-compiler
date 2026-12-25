@@ -50,12 +50,12 @@ def bench():
     mod = gc.GpuModule(MLIR, dump=False)
     ttc = tc.to(IDT)
 
-    @profile(iters=10, warmup=10)
+    @profile(iters=10, warmup=10, flush_cache=True)
     def graph_compiler():
         mod(ua, ub, uc)
 
     # Not executed by the GC runtime, only the total time is reported
-    @profile(iters=10, warmup=10)
+    @profile(iters=10, warmup=10, flush_cache=True)
     def pytorch():
         torch.matmul(ta, tb, out=ttc)
         torch.xpu.synchronize()

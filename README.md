@@ -45,6 +45,8 @@ variables below are the defaults for the decorator arguments:
 - `GC_GPURT_PROFILE_DIR`: directory for the summaries, one file per function.
 - `GC_GPURT_PROFILE_ITERS`: number of measured runs, 1 by default.
 - `GC_GPURT_PROFILE_WARMUP`: number of runs to skip before measuring, 0 by default.
+- `GC_GPURT_PROFILE_FLUSH`: evict the device cache before each run, including the
+  warmup, 0 by default. The decorator argument is `flush_cache`.
 
 The summary is printed to stderr if neither a file nor a directory is set.
 

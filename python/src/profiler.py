@@ -12,19 +12,36 @@ from .graph_compiler import GpuRuntimeProfiler
 _COLUMNS = ("kind", "name", "count", "min", "avg", "max", "total")
 
 
-def profile(fn=None, *, name=None, file=None, dir=None, iters=None, warmup=None):
+def profile(
+    fn=None,
+    *,
+    name=None,
+    file=None,
+    dir=None,
+    iters=None,
+    warmup=None,
+    flush_cache=None,
+):
     """Profile the GPU runtime events of a function.
 
     Runs the function `warmup + iters` times and writes a JSON summary of the last
     `iters` runs to `file`, or to a file in `dir` named after the function, or prints
     it to stderr. `name` overrides the function name in the summary and the file name.
+    `flush_cache` evicts the device cache before each run, including the warmup.
     The other defaults are taken from GC_GPURT_PROFILE_FILE,
-    GC_GPURT_PROFILE_DIR, GC_GPURT_PROFILE_ITERS (1) and GC_GPURT_PROFILE_WARMUP (0).
+    GC_GPURT_PROFILE_DIR, GC_GPURT_PROFILE_ITERS (1), GC_GPURT_PROFILE_WARMUP (0)
+    and GC_GPURT_PROFILE_FLUSH (0).
     Only calls the function if GC_GPURT_PROFILE is not enabled.
     """
     if fn is None:
         return partial(
-            profile, name=name, file=file, dir=dir, iters=iters, warmup=warmup
+            profile,
+            name=name,
+            file=file,
+            dir=dir,
+            iters=iters,
+            warmup=warmup,
+            flush_cache=flush_cache,
         )
 
     # Callable objects, e.g. GpuModule, have no __qualname__
@@ -40,11 +57,17 @@ def profile(fn=None, *, name=None, file=None, dir=None, iters=None, warmup=None)
         skipped = _count(warmup, "GC_GPURT_PROFILE_WARMUP", 0)
         if measured < 1 or skipped < 0:
             raise ValueError("iters must be positive and warmup must be nonnegative")
+        flush = flush_cache
+        if flush is None:
+            env = os.environ.get("GC_GPURT_PROFILE_FLUSH") or "0"
+            flush = env.lower() not in ("0", "false")
 
         totals = []
         durations = defaultdict(list)
         for i in range(skipped + measured):
             result = None  # Free the previous result before the next run
+            if flush:
+                profiler.flush_cache()
             start = profiler.start()
             try:
                 result = fn(*args, **kwargs)
