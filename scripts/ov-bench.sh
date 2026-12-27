@@ -35,7 +35,8 @@ bench_ov() (
         shift
         echo "$name${OV_GPU_MLIR_PATTERNS:+ OV_GPU_MLIR_PATTERNS=$OV_GPU_MLIR_PATTERNS}" >&2
         : >"$res"
-        python3 "$bench" --profile --warmup 10 --iters 50 "$@" --result "$res" >&2
+        # TODO: Restore --profile once https://github.com/uxlfoundation/oneDNN/issues/6949 is fixed.
+        python3 "$bench" --warmup 10 --iters 50 "$@" --result "$res" >&2
         python3 -c 'import json, sys; print("| %s | %.3f |" % (sys.argv[1], json.load(open(sys.argv[2]))["mean_ms"]))' "$name" "$res"
     }
 
