@@ -9,6 +9,8 @@
 #ifndef GC_PASSES_H
 #define GC_PASSES_H
 
+#include <cassert>
+
 #include <mlir/Pass/Pass.h>
 #include <mlir/Pass/PassOptions.h>
 
@@ -23,18 +25,17 @@ class FuncOp;
 class OpPassManager;
 
 namespace gc {
-struct GpuDevicePropsOptions;
 struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   Option<std::string> arch{*this, "arch",
                            llvm::cl::desc("GPU architecture name."),
                            llvm::cl::init("")};
-  Option<bool> enableAttentionPrefetch{
-      *this, "enable-attention-prefetch",
-      llvm::cl::desc("Enable the SetAttentionPrefetch pass."),
-      llvm::cl::init(false)};
-  Option<std::string> igcCmdOptions{
-      *this, "igc-cmd-options",
-      llvm::cl::desc("Commandline options to pass to IGC compiler."),
+  Option<std::string> target{
+      *this, "target",
+      llvm::cl::desc("Compilation target. If empty, the default one is used."),
+      llvm::cl::init("")};
+  Option<std::string> targetOpts{
+      *this, "target-opts",
+      llvm::cl::desc("Target-specific options: {key1=value1 key2=value2}."),
       llvm::cl::init("")};
   Option<bool> wait{
       *this, "wait",
@@ -46,8 +47,8 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   // the file cache key calculations.
   // IMPORTANT: All new options must be added here!
   void addCacheKeyOpts(llvm::SmallVectorImpl<llvm::StringRef> &opts) const {
-    opts.append({arch, igcCmdOptions, enableAttentionPrefetch ? "1" : "0",
-                 wait ? "1" : "0"});
+    assert(!target.empty() && "the target name must be resolved");
+    opts.append({arch, target, targetOpts, wait ? "1" : "0"});
   }
 
   // The following options do not impact the compilation result
@@ -63,7 +64,9 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
 
 DialectRegistry &getDialectRegistry();
 
-void populateGPUPipeline(mlir::OpPassManager &, const GPUPipelineOptions &);
+// Fails if the target is not built or the target options are invalid.
+LogicalResult populateGPUPipeline(mlir::OpPassManager &,
+                                  const GPUPipelineOptions &);
 
 void registerGPUPipeline();
 

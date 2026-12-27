@@ -1,6 +1,7 @@
 add_subdirectory(IR)
 add_subdirectory(Dialect)
 add_subdirectory(Transforms)
+add_subdirectory(Target)
 add_subdirectory(ExecutionEngine)
 add_subdirectory(Runtime)
 add_subdirectory(Utils)
@@ -11,7 +12,7 @@ gc_add_mlir_library(
   LINK_LIBS
   PUBLIC
   GcInterface
-  GcGpuPasses
+  GcTargets
   GcJitEngine
   GcUtils)
 

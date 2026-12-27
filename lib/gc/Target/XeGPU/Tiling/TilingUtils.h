@@ -8,6 +8,7 @@
 #include "mlir/Dialect/SCF/Utils/Utils.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Tensor/Transforms/Transforms.h"
+#include "mlir/Dialect/XeGPU/uArch/uArchCommon.h"
 #include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -220,6 +221,10 @@ inline bool isReduction(Operation *op) {
   return allIterators(op, utils::IteratorType::reduction);
 }
 
+inline const xegpu::uArch::uArch *getUarch(DevAttrs &dev) {
+  return xegpu::uArch::getUArch(dev.getArch().value_or("bmg"));
+}
+
 inline size_t getNarrowInputLoadWidth(
     Value value, unsigned dim,
     const xegpu::uArch::Subgroup2DBlockLoadInstruction *load) {
@@ -402,7 +407,7 @@ public:
         ++numKernels;
       }
       if (!kernelAttrs.getSgSize())
-        kernelAttrs.setSgSize(devAttrs.getUarch()->getSubgroupSize());
+        kernelAttrs.setSgSize(getUarch(devAttrs)->getSubgroupSize());
       fn->setDiscardableAttr(
           GC_ATTR_NUM_KERNELS,
           createAttr<unsigned>(fn->getContext(), numKernels));
@@ -875,13 +880,13 @@ protected:
     auto dst = dyn_cast<DestinationStyleOpInterface>(op);
     auto idx = dyn_cast<IndexingMapOpInterface>(op);
     if (!dst || !idx) return widths;
+    auto *uarch = getUarch(tg.devAttrs);
     for (OpOperand *input : dst.getDpsInputOperands()) {
       auto map = idx.getMatchingIndexingMap(input);
       for (auto [inputDim, expr] : llvm::enumerate(map.getResults())) {
         auto dim = dyn_cast<AffineDimExpr>(expr);
         if (!dim) continue;
-        size_t width =
-            getInputLoadWidth(input->get(), inputDim, tg.devAttrs.getUarch());
+        size_t width = getInputLoadWidth(input->get(), inputDim, uarch);
         auto &required = widths[dim.getPosition()];
         required = std::lcm(required, width);
       }
@@ -1067,7 +1072,7 @@ protected:
 
     // The block sizes computation is based on the assumption, that the kernel
     // will have at least 2D block load/store instructions.
-    auto ua = tg.devAttrs.getUarch();
+    auto ua = getUarch(tg.devAttrs);
     auto loadIns = dyn_cast<xegpu::uArch::Subgroup2DBlockLoadInstruction>(
         ua->getInstruction(xegpu::uArch::InstructionKind::Subgroup2DBlockLoad));
     auto storeIns = dyn_cast<xegpu::uArch::Subgroup2DBlockStoreInstruction>(
@@ -1145,7 +1150,7 @@ protected:
     if (auto size = tg.kernelAttrs.getSgSize()) {
       return size.value();
     }
-    return tg.devAttrs.getUarch()->getSubgroupSize();
+    return getUarch(tg.devAttrs)->getSubgroupSize();
   }
 
   virtual LoopLikeOpInterface apply(Target &tg, bool fuseWgOps = true,

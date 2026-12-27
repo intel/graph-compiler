@@ -30,6 +30,32 @@ function(gc_add_mlir_library name)
   endif()
 endfunction()
 
+# Adds the library GcTarget<name> of the compilation target, implemented in
+# lib/gc/Target/<name>. MLIR_LIBS are the MLIR and LLVM libraries, that are used
+# by this target only.
+function(gc_add_target name)
+  cmake_parse_arguments(ARG "" "" "SOURCES;MLIR_LIBS;DEPENDS" ${ARGN})
+  if(GC_DYLINK)
+    set(ARG_MLIR_LIBS)
+  else()
+    gc_remove_dylib_aggregate_deps(${ARG_MLIR_LIBS})
+  endif()
+
+  gc_add_mlir_library(
+    GcTarget${name}
+    ${ARG_SOURCES}
+    DEPENDS
+    GraphCompilerPassIncGen
+    ${ARG_DEPENDS}
+    LINK_LIBS
+    PUBLIC
+    GcInterface
+    GcGpuPasses
+    ${ARG_MLIR_LIBS})
+  target_include_directories(obj.GcTarget${name}
+                             PRIVATE "${PROJECT_BINARY_DIR}/lib")
+endfunction()
+
 function(gc_add_mlir_dialect_library name)
   if(GC_DYLINK)
     add_mlir_dialect_library(${name} DISABLE_INSTALL ${ARGN})

@@ -19,6 +19,9 @@ config.test_format = lit.formats.ShTest()
 # suffixes: A list of file extensions to treat as test files.
 config.suffixes = [".mlir"]
 
+config.available_features.update(f"target-{name}" for name in config.gc_targets)
+config.available_features.add(f"default-target-{config.gc_targets[0]}")
+
 # test_source_root: The root path where tests are located.
 config.test_source_root = os.path.dirname(__file__)
 

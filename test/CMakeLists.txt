@@ -4,3 +4,6 @@ if(NOT GC_ENABLE_TEST)
 endif()
 
 add_subdirectory(mlir)
+if(GenericSPIRV IN_LIST GC_TARGETS)
+  add_subdirectory(runtime)
+endif()

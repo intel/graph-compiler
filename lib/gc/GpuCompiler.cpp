@@ -24,6 +24,7 @@
 #include "gc/ExecutionEngine/JitEngine.h"
 #include "gc/GpuCompiler.h"
 #include "gc/Runtime/GpuRuntime.h"
+#include "gc/Target/Target.h"
 #include "gc/Transforms/Passes.h"
 #include "gc/Utils/Cache.h"
 #include "gc/Utils/Error.h"
@@ -36,6 +37,12 @@ constexpr auto CACHE_FILE_BIN = "program.bin";
 constexpr auto CACHE_FILE_INPUT = "input.mlir";
 constexpr auto CACHE_FILE_OUTPUT = "output.mlir";
 constexpr auto CACHE_FILE_DUMP = "pipeline.dump";
+
+static FutureProgram nullProgram() {
+  std::promise<std::shared_ptr<Program>> promise;
+  promise.set_value(nullptr);
+  return promise.get_future();
+}
 
 // With concurrency 1, the compilation runs in the caller's thread and a module
 // source is compiled in its own context. Otherwise, the source is compiled on
@@ -50,13 +57,6 @@ struct GpuCompiler::Impl {
       : ctx(std::make_unique<mlir::MLIRContext>(
             mlir::gc::getDialectRegistry())),
         cache(concurrency) {
-    mlir::gc::GPUPipelineOptions pipelineOpts;
-    pipelineOpts.enableAttentionPrefetch = true;
-    mlir::PassManager pm(ctx.get());
-    mlir::gc::populateGPUPipeline(pm, pipelineOpts);
-    mlir::DialectRegistry deps;
-    pm.getDependentDialects(deps);
-    ctx->appendDialectRegistry(deps);
     ctx->loadAllAvailableDialects();
   }
 
@@ -64,6 +64,11 @@ struct GpuCompiler::Impl {
   FutureProgram compile(mlir::OwningOpRef<mlir::ModuleOp> mod,
                         std::string_view ir, Options opts,
                         const RtSymbols &syms) {
+    auto *target = mlir::gc::Target::find(opts.target);
+    if (!target) return nullProgram();
+    // The cache key must not depend on which target is the default one.
+    opts.target = target->getName().str();
+
     std::string input;
     if (mod) {
       llvm::raw_string_ostream os(input);
@@ -74,9 +79,12 @@ struct GpuCompiler::Impl {
     mlir::gc::GPUPipelineOptions pipelineOpts;
     setPipelineOpts(pipelineOpts, opts);
     llvm::SmallVector<llvm::StringRef> keyInputs;
+    auto compilerInfo = target->getCompilerInfo();
+    keyInputs.push_back(compilerInfo.value_or(""));
     keyInputs.push_back(ir);
     pipelineOpts.addCacheKeyOpts(keyInputs);
-    gc::cache::Key key(keyInputs);
+    // Binaries of an unknown compiler version must not outlive the process.
+    gc::cache::Key key(keyInputs, compilerInfo.has_value());
 
     return cache.get(key, [&] {
       // The async task owns the text and parses it into the internal context.
@@ -101,7 +109,8 @@ private:
   static void setPipelineOpts(mlir::gc::GPUPipelineOptions &p,
                               const Options &o) {
     p.arch = o.arch;
-    p.igcCmdOptions = o.igcOpts;
+    p.target = o.target;
+    p.targetOpts = o.targetOpts;
     p.wait = o.wait;
   }
 
@@ -142,7 +151,11 @@ private:
       llvm::raw_string_ostream dumpStream(dump);
       if (dumpMode > 1) pipelineOpts.dumpStream = &dumpStream;
       mlir::PassManager pm(mod->getContext());
-      mlir::gc::populateGPUPipeline(pm, pipelineOpts);
+      if (mlir::failed(mlir::gc::populateGPUPipeline(pm, pipelineOpts))) {
+        gcLogE("Failed to create the pipeline of the target '", opts.target,
+               "' with the options '", opts.targetOpts, "'.");
+        return;
+      }
       if (mlir::failed(pm.run(*mod))) {
         gcLogE("GPU pipeline failed.");
         return;
@@ -198,9 +211,7 @@ FutureProgram GpuCompiler::compile(mlir::OwningOpRef<mlir::ModuleOp> src,
                                    Options opts, const RtSymbols &syms) {
   if (!src) {
     gcLogE("Invalid MLIR module.");
-    std::promise<std::shared_ptr<Program>> promise;
-    promise.set_value(nullptr);
-    return promise.get_future();
+    return nullProgram();
   }
   return impl->compile(std::move(src), {}, std::move(opts), syms);
 }

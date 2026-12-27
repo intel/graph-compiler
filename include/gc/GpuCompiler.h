@@ -41,7 +41,10 @@ struct CompileOptions {
   CompileOptions(unsigned id) : arch(DeviceInfo::idToArch(id)) {}
   CompileOptions(const std::string &arch) : arch(arch) {}
   std::string arch;
-  std::string igcOpts;
+  // Compilation target, e.g. "xegpu". If empty, the default one is used.
+  std::string target;
+  // Target-specific options: space-separated key=value pairs.
+  std::string targetOpts;
   bool wait{true};
   bool dump{false};
 };

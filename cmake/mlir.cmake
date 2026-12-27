@@ -121,9 +121,7 @@ else()
       MLIRFuncDialect
       MLIRGPUBufferDeallocationOpInterfaceImpl
       MLIRGPUDialect
-      MLIRGPUPipelines
       MLIRGPUTransforms
-      MLIRGPUXeVMTransforms
       MLIRIndexDialect
       MLIRLinalgDialect
       MLIRLinalgTransforms
@@ -144,12 +142,7 @@ else()
       MLIRUBDialect
       MLIRVectorBufferizableOpInterfaceImpl
       MLIRVectorDialect
-      MLIRVectorTransforms
-      MLIRXeGPUDialect
-      MLIRXeGPUTransforms
-      MLIRXeGPUUtils
-      MLIRXeVMDialect
-      MLIRXeVMTarget)
+      MLIRVectorTransforms)
   set(MLIR_CONVERSION_LIBS
       MLIRArithToLLVM
       MLIRBuiltinToLLVMIRTranslation
@@ -165,9 +158,7 @@ else()
       MLIRSCFToGPU
       MLIRUBToLLVM
       MLIRVectorToLLVM
-      MLIRVectorToLLVMPass
-      MLIRVectorToXeGPU
-      MLIRXeVMToLLVMIRTranslation)
+      MLIRVectorToLLVMPass)
 endif()
 
 if(GC_DYLINK)
@@ -180,11 +171,7 @@ else()
   llvm_map_components_to_libnames(GC_LLVM_LIBS ${GC_LLVM_LINK_COMPONENTS})
   target_link_libraries(
     GcInterface
-    INTERFACE ${MLIR_LINK_COMPONENTS}
-              ${MLIR_DIALECT_LIBS}
-              ${MLIR_CONVERSION_LIBS}
-              ${MLIR_EXECUTION_ENGINE}
-              ${GC_LLVM_LIBS}
-              LLVMX86CodeGen
-              LLVMSPIRVCodeGen)
+    INTERFACE ${MLIR_LINK_COMPONENTS} ${MLIR_DIALECT_LIBS}
+              ${MLIR_CONVERSION_LIBS} ${MLIR_EXECUTION_ENGINE} ${GC_LLVM_LIBS}
+              LLVMX86CodeGen)
 endif()

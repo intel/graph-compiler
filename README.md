@@ -55,3 +55,37 @@ The summary is printed to stderr if neither a file nor a directory is set.
 ```bash
 ./build/bin/gc-opt --gpu-dev-props='arch=bmg' --gc-gpu-pipeline='dump' linalg_on_tensors.mlir
 ```
+
+## Compilation targets
+
+A target is a pipeline that lowers linalg on tensors to GPU kernels and host code:
+
+| `GC_TARGETS` entry | Name            | Description                                 |
+| ------------------ | --------------- | ------------------------------------------- |
+| `XeGPU`            | `xegpu`         | Intel GPUs, through the XeGPU dialect       |
+| `GenericSPIRV`     | `generic-spirv` | SPIR-V kernels, compiled by the GPU driver  |
+
+The CMake option `GC_TARGETS` lists the targets to build, `XeGPU` by default. The
+first one is the default target:
+
+```bash
+GC_CMAKE_ARGS="-DGC_TARGETS=XeGPU;GenericSPIRV" ./scripts/build.sh
+```
+
+Select a target and pass its options with `target` and `target-opts` in `gc-opt`, or
+with `CompileOptions::target` and `CompileOptions::targetOpts` in C++:
+
+```bash
+gc-opt --gc-gpu-pipeline="target=xegpu target-opts={igc-cmd-options='-a -b' enable-attention-prefetch=true}" in.mlir
+```
+
+To add a target:
+
+1. Create `lib/gc/Target/<Name>/` with a `CMakeLists.txt` that calls
+   `gc_add_target(<Name> SOURCES ... MLIR_LIBS ... DEPENDS ...)`.
+2. Implement `mlir::gc::Target` from `lib/gc/Target/Target.h`. In the namespace
+   `mlir::gc`, declare and define `const Target &get<Name>Target()`, that returns the
+   instance.
+3. Add tests to `test/mlir/gc/Target/<Name>/`, with a `lit.local.cfg` that requires
+   the `target-<Name>` feature.
+4. Add `<Name>` to `GC_TARGETS`.

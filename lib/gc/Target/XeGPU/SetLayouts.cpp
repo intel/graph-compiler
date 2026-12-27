@@ -21,7 +21,7 @@ using namespace mlir;
 namespace mlir::gc {
 #define GEN_PASS_DECL_SETLAYOUTS
 #define GEN_PASS_DEF_SETLAYOUTS
-#include "gc/Transforms/Passes.h.inc"
+#include "gc/Target/XeGPU/Passes.h.inc"
 } // namespace mlir::gc
 
 namespace {

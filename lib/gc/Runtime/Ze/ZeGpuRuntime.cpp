@@ -11,6 +11,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -459,7 +460,10 @@ ZeGpuRuntime::Kernel *ZeGpuRuntime::createKernel(const uint8_t *data,
   HostInterval interval(impl->profiler(), Kind::KernelCreate, name);
   ze_module_desc_t md{};
   md.stype = ZE_STRUCTURE_TYPE_MODULE_DESC;
-  md.format = ZE_MODULE_FORMAT_NATIVE;
+  uint32_t magic = 0;
+  if (size >= sizeof(magic)) std::memcpy(&magic, data, sizeof(magic));
+  md.format =
+      magic == 0x07230203 ? ZE_MODULE_FORMAT_IL_SPIRV : ZE_MODULE_FORMAT_NATIVE;
   md.inputSize = size;
   md.pInputModule = data;
   ze_module_handle_t module = nullptr;

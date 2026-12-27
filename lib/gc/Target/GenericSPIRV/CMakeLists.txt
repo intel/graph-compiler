@@ -1,0 +1,15 @@
+gc_add_target(
+  GenericSPIRV
+  SOURCES
+  Pipeline.cpp
+  Preprocessing.cpp
+  MLIR_LIBS
+  MLIRBufferizationPipelines
+  MLIRGPUToSPIRV
+  MLIRMathToSPIRV
+  MLIRReconcileUnrealizedCasts
+  MLIRSCFToControlFlow
+  MLIRSPIRVTarget
+  MLIRSPIRVTransforms
+  DEPENDS
+  MLIRLinalgxOpsIncGen)

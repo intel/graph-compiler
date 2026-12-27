@@ -29,10 +29,12 @@
 
 namespace gc::cache {
 struct Key {
-  Key(llvm::ArrayRef<llvm::StringRef> inputs);
+  Key(llvm::ArrayRef<llvm::StringRef> inputs, bool persistent = true);
   llvm::SmallString<40> hex() const;
 
   std::array<uint8_t, 20> hash;
+  // If false, the file cache is not used. Not a part of the key identity.
+  bool persistent;
 };
 } // namespace gc::cache
 
@@ -154,7 +156,8 @@ private:
 struct FileAccessor {
   explicit FileAccessor(const Key &key);
 
-  // False if the file cache is disabled or unavailable.
+  // False if the file cache is disabled or unavailable, or the key is not
+  // persistent.
   explicit operator bool() const { return !path.empty(); }
 
   // If checksum is true, the trailing checksum is verified and stripped.

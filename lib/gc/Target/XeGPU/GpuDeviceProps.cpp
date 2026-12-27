@@ -16,7 +16,7 @@ using namespace mlir::gc;
 namespace mlir::gc {
 #define GEN_PASS_DECL_GPUDEVICEPROPS
 #define GEN_PASS_DEF_GPUDEVICEPROPS
-#include "gc/Transforms/Passes.h.inc"
+#include "gc/Target/XeGPU/Passes.h.inc"
 } // namespace mlir::gc
 
 namespace {
