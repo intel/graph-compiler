@@ -1,5 +1,4 @@
 import torch
-import torch.utils.benchmark as benchmark
 import graph_compiler as gc
 
 M = 2048
