@@ -21,6 +21,8 @@ struct TileGroupedMatmul final
     : TilingPass<::mlir::gc::impl::TileGroupedMatmulBase<TileGroupedMatmul>> {
   // Size of the K loop of the contraction emitted by getTiledImplementation().
   static constexpr size_t kReductionTile = 64;
+  // Row tile of a grouped matmul with dequantized weights
+  static constexpr size_t kDequantRowTile = 16;
 
   bool isSupportedOp(TilingInterface ti) override {
     return isa<linalgx::GroupedMatmulOp>(ti) || isMatmulOp(ti);
@@ -61,9 +63,15 @@ struct TileGroupedMatmul final
     // sg_layout = tiles / sgTiles, so sgTiles[M] = tiles[M] gives
     // sg_layout = [1, 1, tiles[N] / sgTiles[N]], e.g. [1, 1, 2].
     auto gmm = cast<GMM>(tg.op.getOperation());
-    if (tg.tiles[GMM::kMDim] && isComputed(gmm.getWeights()) &&
-        !isComputed(gmm.getLhs()))
-      tg.sgTiles[GMM::kMDim] = tg.tiles[GMM::kMDim];
+    bool dequantized = tg.tiles[GMM::kMDim] && isComputed(gmm.getWeights()) &&
+                       !isComputed(gmm.getLhs());
+    // A tile is clamped to the rows of its expert. MoE groups are small
+    // (e.g. 16 rows per expert for 4096 tokens over 256 experts), so a 32-row
+    // tile is often half padding. Use 16-row tiles for dequantized weights.
+    // FIXME: we should select the row-tile size in runtime based on the expert size
+    if (dequantized && tg.tiles[GMM::kMDim] > kDequantRowTile)
+      tg.tiles[GMM::kMDim] = kDequantRowTile;
+    if (dequantized) tg.sgTiles[GMM::kMDim] = tg.tiles[GMM::kMDim];
   }
 
   // The value is computed by a parallel linalg.generic, e.g. a dequantization

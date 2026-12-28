@@ -83,7 +83,7 @@ func.func @matmul(%tokens: tensor<?x2048xf16>, %weights: tensor<512x2048xi4>,
 // VECTOR: vector.transfer_read {{.*}} : tensor<256x512x32xi4>, vector<1x64x1xi4>
 // VECTOR: vector.transfer_read {{.*}} : tensor<256x512x2048xi4>, vector<1x64x64xi4>
 // VECTOR: arith.mulf {{.*}} : vector<1x64x64xf16>
-// VECTOR: arith.truncf {{.*}} : vector<32x64xf32> to vector<32x64xf16>
+// VECTOR: arith.truncf {{.*}} : vector<16x64xf32> to vector<16x64xf16>
 // VECTOR-NOT: linalg.generic
 // VECTOR: return
 #weights = affine_map<(e, n, k) -> (e, n, k)>
