@@ -250,12 +250,16 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
       uarch->getInstruction(
           xegpu::uArch::InstructionKind::Subgroup2DBlockLoad));
   assert(load);
-  SmallVector<std::pair<Value, unsigned>> worklist{{input, inputDim}};
-  llvm::SmallDenseSet<std::pair<Value, unsigned>, 16> visited;
+  // `broadcast`: some producer on the way to `input` reuses the value along a
+  // loop that the value has no dim for. E.g. in `w[k, n] - zp[n]`, zp has no
+  // k dim, so a [K, N] tile of w needs only a single [1, N] row of zp.
+  using Item = std::tuple<Value, unsigned, unsigned>; // (value, dim, broadcast)
+  SmallVector<Item> worklist{{input, inputDim, false}};
+  llvm::SmallDenseSet<Item, 16> visited;
   size_t width = 1;
   while (!worklist.empty()) {
-    auto [value, dim] = worklist.pop_back_val();
-    if (!visited.insert({value, dim}).second) continue;
+    auto [value, dim, broadcast] = worklist.pop_back_val();
+    if (!visited.insert({value, dim, broadcast}).second) continue;
     auto type = dyn_cast<RankedTensorType>(value.getType());
     if (!type) continue;
     Operation *def = value.getDefiningOp();
@@ -266,19 +270,19 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
         if (dropped[sourceDim]) continue;
         if (resultDim++ == dim) {
           if (getConstantIntValue(slice.getMixedStrides()[sourceDim]) == 1)
-            worklist.emplace_back(slice.getSource(), sourceDim);
+            worklist.emplace_back(slice.getSource(), sourceDim, broadcast);
           break;
         }
       }
       continue;
     }
     if (auto cast = dyn_cast_if_present<tensor::CastOp>(def)) {
-      worklist.emplace_back(cast.getSource(), dim);
+      worklist.emplace_back(cast.getSource(), dim, broadcast);
       continue;
     }
     if (auto collapse = dyn_cast_if_present<tensor::CollapseShapeOp>(def)) {
       for (auto sourceDim : collapse.getReassociationIndices()[dim])
-        worklist.emplace_back(collapse.getSrc(), sourceDim);
+        worklist.emplace_back(collapse.getSrc(), sourceDim, broadcast);
       continue;
     }
     if (auto expand = dyn_cast_if_present<tensor::ExpandShapeOp>(def)) {
@@ -288,7 +292,7 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
         if (pos != group.end() &&
             llvm::all_of(llvm::make_range(std::next(pos), group.end()),
                          [&](int64_t d) { return type.getDimSize(d) == 1; }))
-          worklist.emplace_back(expand.getSrc(), sourceDim);
+          worklist.emplace_back(expand.getSrc(), sourceDim, broadcast);
       }
       continue;
     }
@@ -300,12 +304,35 @@ inline size_t getInputLoadWidth(Value input, unsigned inputDim,
       if (!iterDim) continue;
       for (OpOperand *operand : producer.getDpsInputOperands()) {
         auto map = producer.getMatchingIndexingMap(operand);
+        // The operand is broadcast if it is not indexed by some of the loop
+        // indices: e.g. in `out[k, n] = w[k, n] - zp[n]`, zp does not use k.
+        // The same zp[n] is used for every k, so the zp tile has one row.
+        bool operandBroadcast =
+            llvm::any_of(llvm::seq(map.getNumDims()), [&](unsigned d) {
+              return !map.getResultPosition(
+                  getAffineDimExpr(d, map.getContext()));
+            });
         for (auto [sourceDim, expr] : llvm::enumerate(map.getResults()))
-          if (expr == iterDim) worklist.emplace_back(operand->get(), sourceDim);
+          if (expr == iterDim)
+            worklist.emplace_back(operand->get(), sourceDim,
+                                  broadcast || operandBroadcast);
       }
       continue;
     }
-    width = std::lcm(width, getNarrowInputLoadWidth(value, dim, load));
+    // The minimal width of a 2D block load, e.g. 64 for i4, or 1 if none.
+    size_t w = getNarrowInputLoadWidth(value, dim, load);
+    // A broadcast sub-byte tensor, is not loaded with a 2D block load but
+    // with a 1-D block read, where each lane of the subgroup reads one byte.
+    // So the row only has to be as wide as the bytes of one subgroup:
+    // subgroupSize * (8 / bitwidth) elements,
+    // e.g. 16 * (8 / 4) = 32 for i4.
+    Type elem = type.getElementType();
+    if (broadcast && elem.isIntOrFloat() && elem.getIntOrFloatBitWidth() < 8) {
+      size_t rowWidth =
+          uarch->getSubgroupSize() * (8 / elem.getIntOrFloatBitWidth());
+      w = std::min(w, rowWidth);
+    }
+    width = std::lcm(width, w);
   }
   return width;
 }
