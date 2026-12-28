@@ -11,7 +11,7 @@
 #id = affine_map<(d0, d1) -> (d0, d1)>
 
 // CHECK-LABEL: func.func @grouped_matmul_relu
-// CHECK:         scf.forall (%[[E:[^,]+]], %[[M:[^,]+]], %[[N:[^)]+]]) = (0, 0, 0) to (8, %{{.+}}, 512) step (1, 32, 64)
+// CHECK:         scf.forall (%[[N:[^,]+]], %[[M:[^,]+]], %[[E:[^)]+]]) = (0, 0, 0) to (512, %{{.+}}, 8) step (64, 32, 1)
 // CHECK-SAME:      shared_outs(%[[OUT:[^ ]+]] = %{{[^)]+}})
 //                  The tile position stays ahead of the guard.
 // CHECK:           %[[ROW0:.+]] = arith.minsi
