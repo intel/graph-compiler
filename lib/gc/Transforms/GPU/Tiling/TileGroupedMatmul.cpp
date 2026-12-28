@@ -56,7 +56,9 @@ struct TileGroupedMatmul final
     using GMM = linalgx::GroupedMatmulOp;
     tg.tiles[GMM::kExpertDim] = 1;
     tg.sgTiles[GMM::kExpertDim] = 1;
-    // Order the work-group loop as (n, m, expert)
+    // Order the work-group loop as (n, m, expert): n goes to block x, which is
+    // dispatched fastest, so adjacent work-groups reuse the same token rows
+    // and expert weights in cache.
     tg.interchange = {GMM::kNDim, GMM::kMDim, GMM::kExpertDim, GMM::kKDim};
   }
 
