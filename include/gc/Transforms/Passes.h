@@ -31,7 +31,7 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   Option<bool> enableAttentionPrefetch{
       *this, "enable-attention-prefetch",
       llvm::cl::desc("Enable the SetAttentionPrefetch pass."),
-      llvm::cl::init(false)};
+      llvm::cl::init(true)};
   Option<std::string> igcCmdOptions{
       *this, "igc-cmd-options",
       llvm::cl::desc("Commandline options to pass to IGC compiler."),
