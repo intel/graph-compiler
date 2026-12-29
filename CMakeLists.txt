@@ -35,11 +35,11 @@ option(GC_DYLINK "Link dynamic libraries of LLVM and MLIR" OFF)
 option(GC_FILE_CACHE_ON "Whether the file cache is on by default" OFF)
 option(GC_FILE_CACHE_CHECKSUM
        "Whether the file cache checksum is on by default" ON)
-set(GC_TARGETS
+set(GC_BACKENDS
     "XeGPU"
     CACHE
       STRING
-      "List of directories in lib/gc/Target, the first is the default target")
+      "List of directories in lib/gc/Backend, the first is the default backend")
 set(GC_EXTERNALS_DIR
     "${PROJECT_SOURCE_DIR}/externals"
     CACHE PATH "Directory for external dependencies")
@@ -142,9 +142,6 @@ add_dependencies(GcInterface GcVersion)
 add_subdirectory(include)
 add_subdirectory(lib)
 add_subdirectory(src)
-if(GC_ENABLE_TEST)
-  enable_testing()
-endif()
 add_subdirectory(test)
 # ##############################################################################
 

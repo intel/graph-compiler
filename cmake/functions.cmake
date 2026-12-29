@@ -30,10 +30,10 @@ function(gc_add_mlir_library name)
   endif()
 endfunction()
 
-# Adds the library GcTarget<name> of the compilation target, implemented in
-# lib/gc/Target/<name>. MLIR_LIBS are the MLIR and LLVM libraries, that are used
-# by this target only.
-function(gc_add_target name)
+# Adds the library GcBackend<name> of the compilation backend, implemented in
+# lib/gc/Backend/<name>. MLIR_LIBS are the MLIR and LLVM libraries, that are
+# used by this backend only.
+function(gc_add_backend name)
   cmake_parse_arguments(ARG "" "" "SOURCES;MLIR_LIBS;DEPENDS" ${ARGN})
   if(GC_DYLINK)
     set(ARG_MLIR_LIBS)
@@ -42,7 +42,7 @@ function(gc_add_target name)
   endif()
 
   gc_add_mlir_library(
-    GcTarget${name}
+    GcBackend${name}
     ${ARG_SOURCES}
     DEPENDS
     GraphCompilerPassIncGen
@@ -52,7 +52,7 @@ function(gc_add_target name)
     GcInterface
     GcGpuPasses
     ${ARG_MLIR_LIBS})
-  target_include_directories(obj.GcTarget${name}
+  target_include_directories(obj.GcBackend${name}
                              PRIVATE "${PROJECT_BINARY_DIR}/lib")
 endfunction()
 

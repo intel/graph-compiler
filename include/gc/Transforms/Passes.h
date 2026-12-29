@@ -29,13 +29,13 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   Option<std::string> arch{*this, "arch",
                            llvm::cl::desc("GPU architecture name."),
                            llvm::cl::init("")};
-  Option<std::string> target{
-      *this, "target",
-      llvm::cl::desc("Compilation target. If empty, the default one is used."),
+  Option<std::string> backend{
+      *this, "backend",
+      llvm::cl::desc("Compilation backend. If empty, the default one is used."),
       llvm::cl::init("")};
-  Option<std::string> targetOpts{
-      *this, "target-opts",
-      llvm::cl::desc("Target-specific options: {key1=value1 key2=value2}."),
+  Option<std::string> backendOpts{
+      *this, "backend-opts",
+      llvm::cl::desc("Backend-specific options: {key1=value1 key2=value2}."),
       llvm::cl::init("")};
   Option<bool> wait{
       *this, "wait",
@@ -47,8 +47,8 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   // the file cache key calculations.
   // IMPORTANT: All new options must be added here!
   void addCacheKeyOpts(llvm::SmallVectorImpl<llvm::StringRef> &opts) const {
-    assert(!target.empty() && "the target name must be resolved");
-    opts.append({arch, target, targetOpts, wait ? "1" : "0"});
+    assert(!backend.empty() && "the backend name must be resolved");
+    opts.append({arch, backend, backendOpts, wait ? "1" : "0"});
   }
 
   // The following options do not impact the compilation result
@@ -64,7 +64,7 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
 
 DialectRegistry &getDialectRegistry();
 
-// Fails if the target is not built or the target options are invalid.
+// Fails if the backend is not built or the backend options are invalid.
 LogicalResult populateGPUPipeline(mlir::OpPassManager &,
                                   const GPUPipelineOptions &);
 

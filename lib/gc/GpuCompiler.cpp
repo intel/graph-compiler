@@ -21,10 +21,10 @@
 #include <mlir/Parser/Parser.h>
 #include <mlir/Pass/PassManager.h>
 
+#include "gc/Backend/Backend.h"
 #include "gc/ExecutionEngine/JitEngine.h"
 #include "gc/GpuCompiler.h"
 #include "gc/Runtime/GpuRuntime.h"
-#include "gc/Target/Target.h"
 #include "gc/Transforms/Passes.h"
 #include "gc/Utils/Cache.h"
 #include "gc/Utils/Error.h"
@@ -64,10 +64,10 @@ struct GpuCompiler::Impl {
   FutureProgram compile(mlir::OwningOpRef<mlir::ModuleOp> mod,
                         std::string_view ir, Options opts,
                         const RtSymbols &syms) {
-    auto *target = mlir::gc::Target::find(opts.target);
-    if (!target) return nullProgram();
-    // The cache key must not depend on which target is the default one.
-    opts.target = target->getName().str();
+    auto *backend = mlir::gc::Backend::find(opts.backend);
+    if (!backend) return nullProgram();
+    // The cache key must not depend on which backend is the default one.
+    opts.backend = backend->getName().str();
 
     std::string input;
     if (mod) {
@@ -79,7 +79,7 @@ struct GpuCompiler::Impl {
     mlir::gc::GPUPipelineOptions pipelineOpts;
     setPipelineOpts(pipelineOpts, opts);
     llvm::SmallVector<llvm::StringRef> keyInputs;
-    auto compilerInfo = target->getCompilerInfo();
+    auto compilerInfo = backend->getCompilerInfo();
     keyInputs.push_back(compilerInfo.value_or(""));
     keyInputs.push_back(ir);
     pipelineOpts.addCacheKeyOpts(keyInputs);
@@ -109,8 +109,8 @@ private:
   static void setPipelineOpts(mlir::gc::GPUPipelineOptions &p,
                               const Options &o) {
     p.arch = o.arch;
-    p.target = o.target;
-    p.targetOpts = o.targetOpts;
+    p.backend = o.backend;
+    p.backendOpts = o.backendOpts;
     p.wait = o.wait;
   }
 
@@ -152,8 +152,8 @@ private:
       if (dumpMode > 1) pipelineOpts.dumpStream = &dumpStream;
       mlir::PassManager pm(mod->getContext());
       if (mlir::failed(mlir::gc::populateGPUPipeline(pm, pipelineOpts))) {
-        gcLogE("Failed to create the pipeline of the target '", opts.target,
-               "' with the options '", opts.targetOpts, "'.");
+        gcLogE("Failed to create the pipeline of the backend '", opts.backend,
+               "' with the options '", opts.backendOpts, "'.");
         return;
       }
       if (mlir::failed(pm.run(*mod))) {
