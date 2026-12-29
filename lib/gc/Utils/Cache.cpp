@@ -29,22 +29,13 @@ namespace fs = llvm::sys::fs;
 namespace gc::cache {
 namespace {
 bool isFileCacheEnabled() {
-  static bool enabled = []() {
-    bool env = gcGetEnv("GC_FILE_CACHE_ON",
+  static bool enabled = gcGetEnv("GC_FILE_CACHE_ON",
 #ifdef GC_FILE_CACHE_ON
-                        true
+                                 true
 #else
-                        false
+                                 false
 #endif
-    );
-    if (!env) return false;
-
-    if (getGpuCompilerInfo().empty()) {
-      gcLogE("Failed to get the GPU compiler info, file cache disabled");
-      return false;
-    }
-    return true;
-  }();
+  );
   return enabled;
 }
 
@@ -239,7 +230,7 @@ bool writeFile(StringRef path, function_ref<bool(StringRef)> writer,
 }
 } // namespace
 
-Key::Key(ArrayRef<StringRef> inputs) {
+Key::Key(ArrayRef<StringRef> inputs, bool persistent) : persistent(persistent) {
   BLAKE3 h;
   // Length-prefixed, so that adjacent inputs can't shift into each other.
   auto add = [&h](StringRef s) {
@@ -248,7 +239,6 @@ Key::Key(ArrayRef<StringRef> inputs) {
     h.update(s);
   };
   add(GC_VERSION_STRING);
-  add(getGpuCompilerInfo());
   add(isChecksumEnabled() ? "checksum" : "");
   for (auto &i : inputs) add(i);
   hash = h.final<std::tuple_size_v<decltype(hash)>>();
@@ -261,6 +251,7 @@ SmallString<40> Key::hex() const {
 }
 
 FileAccessor::FileAccessor(const Key &key) {
+  if (!key.persistent) return;
   if (auto root = cacheRoot(); !root.empty()) {
     path = root;
     sys::path::append(path, key.hex());

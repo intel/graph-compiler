@@ -23,10 +23,6 @@
 #include <mlir/IR/BuiltinOps.h>
 #include <mlir/IR/OperationSupport.h>
 
-namespace mlir::xegpu::uArch {
-struct uArch;
-}
-
 namespace mlir::gc {
 
 // ------------------- Attribute utilities ------------------ //
@@ -223,12 +219,7 @@ struct DevAttrs : public GcAttrs<const char *> {
   void setName(StringRef name) { set(NAME, name); }
 
   std::optional<StringRef> getArch() { return get<StringRef>(DEVICE_ARCH); }
-  void setArch(StringRef arch) {
-    set(DEVICE_ARCH, arch);
-    this->arch = nullptr;
-  }
-
-  const xegpu::uArch::uArch *getUarch();
+  void setArch(StringRef arch) { set(DEVICE_ARCH, arch); }
 
   std::optional<SmallVector<size_t>> getSgSizes() {
     return get<SmallVector<size_t>>(SG_SIZES);
@@ -253,7 +244,6 @@ private:
   static constexpr char DEVICE_ARCH[] = "arch";
   static constexpr char MAX_WG_SIZE[] = "max_wg_size";
   static constexpr char SG_SIZES[] = "sg_sizes";
-  const xegpu::uArch::uArch *arch = nullptr;
 };
 
 struct KernelCollectionAttrs : public GcAttrs<const char *> {

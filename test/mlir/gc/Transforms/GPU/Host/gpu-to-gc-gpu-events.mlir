@@ -1,3 +1,4 @@
+// REQUIRES: backend-XeGPU
 // RUN: gc-opt %s --gpu-to-gc-gpu=wait=false | FileCheck %s
 
 // Multiple owned events are stored to the array, passed as the last argument.

@@ -1,3 +1,4 @@
+// REQUIRES: backend-XeGPU
 // RUN: gc-opt %s --gpu-to-gc-gpu=wait=true | FileCheck %s
 // RUN: gc-opt %s --gpu-to-gc-gpu=wait=false | FileCheck %s --check-prefix=RETURN
 // RUN: gc-opt %s --gpu-to-gc-gpu=wait=true | gc-opt | FileCheck %s --check-prefix=PARSE

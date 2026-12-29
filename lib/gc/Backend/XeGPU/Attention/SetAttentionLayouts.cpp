@@ -25,7 +25,7 @@ using namespace mlir;
 namespace mlir::gc {
 #define GEN_PASS_DECL_SETATTENTIONLAYOUTS
 #define GEN_PASS_DEF_SETATTENTIONLAYOUTS
-#include "gc/Transforms/Passes.h.inc"
+#include "gc/Backend/XeGPU/Passes.h.inc"
 } // namespace mlir::gc
 
 namespace {

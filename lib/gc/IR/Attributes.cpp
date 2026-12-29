@@ -8,14 +8,8 @@
 
 #include "gc/IR/Attributes.h"
 #include "gc/Runtime/GpuRuntime.h"
-#include "mlir/Dialect/XeGPU/uArch/uArchCommon.h"
 
 namespace mlir::gc {
-
-const xegpu::uArch::uArch *DevAttrs::getUarch() {
-  if (!arch) arch = xegpu::uArch::getUArch(getArch().value_or("bmg"));
-  return arch;
-}
 
 const std::optional<const char *> DevAttrs::getDeviceArch(int id) {
   auto arch = ::gc::gpu::DeviceInfo::idToArch(id);

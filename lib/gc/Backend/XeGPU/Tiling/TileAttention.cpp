@@ -5,7 +5,7 @@
 namespace mlir::gc {
 #define GEN_PASS_DECL_TILEATTENTION
 #define GEN_PASS_DEF_TILEATTENTION
-#include "gc/Transforms/Passes.h.inc"
+#include "gc/Backend/XeGPU/Passes.h.inc"
 } // namespace mlir::gc
 
 namespace {

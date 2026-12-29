@@ -55,3 +55,36 @@ The summary is printed to stderr if neither a file nor a directory is set.
 ```bash
 ./build/bin/gc-opt --gpu-dev-props='arch=bmg' --gc-gpu-pipeline='dump' linalg_on_tensors.mlir
 ```
+
+## Compilation backends
+
+A backend is a pipeline that lowers linalg on tensors to GPU kernels and host code:
+
+| `GC_BACKENDS` entry | Name    | Description                           |
+| ------------------- | ------- | ------------------------------------- |
+| `XeGPU`             | `xegpu` | Intel GPUs, through the XeGPU dialect |
+
+The CMake option `GC_BACKENDS` lists the backends to build, `XeGPU` by default. The
+first one is the default backend:
+
+```bash
+GC_CMAKE_ARGS="-DGC_BACKENDS=XeGPU;<Name>" ./scripts/build.sh
+```
+
+Select a backend and pass its options with `backend` and `backend-opts` in `gc-opt`,
+or with `CompileOptions::backend` and `CompileOptions::backendOpts` in C++:
+
+```bash
+gc-opt --gc-gpu-pipeline="backend=xegpu backend-opts={igc-cmd-options='-a -b' enable-attention-prefetch=true}" in.mlir
+```
+
+To add a backend:
+
+1. Create `lib/gc/Backend/<Name>/` with a `CMakeLists.txt` that calls
+   `gc_add_backend(<Name> SOURCES ... MLIR_LIBS ... DEPENDS ...)`.
+2. Implement `mlir::gc::Backend` from `lib/gc/Backend/Backend.h`. In the namespace
+   `mlir::gc`, declare and define `const Backend &get<Name>Backend()`, that returns
+   the instance.
+3. Add tests to `test/mlir/gc/Backend/<Name>/`, with a `lit.local.cfg` that requires
+   the `backend-<Name>` feature.
+4. Add `<Name>` to `GC_BACKENDS`.

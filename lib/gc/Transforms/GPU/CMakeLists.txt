@@ -2,15 +2,9 @@ get_property(GC_PASS_LIBS GLOBAL PROPERTY GC_PASS_LIBS)
 get_property(GC_DIALECT_LIBS GLOBAL PROPERTY GC_DIALECT_LIBS)
 gc_add_mlir_library(
   GcGpuPasses
-  Pipeline.cpp
-  Preprocess/GpuDeviceProps.cpp
   Preprocess/TensorConcatToLinalg.cpp
   Preprocess/TensorReshapeToLinalg.cpp
   Preprocess/Decomposition.cpp
-  Tiling/TileContraction.cpp
-  Tiling/TileGroupedMatmul.cpp
-  Tiling/TileAttention.cpp
-  Tiling/TileParallel.cpp
   Tiling/GuardEmptyTiles.cpp
   Tiling/SetKernelDepends.cpp
   Padding/ApplyPaddingLevel.cpp
@@ -24,13 +18,6 @@ gc_add_mlir_library(
   Bufferization/RemoveAllocs.cpp
   Bufferization/DropUnitDims.cpp
   Bufferization/NormalizeMemrefLayouts.cpp
-  XeGPU/GpuKernelOutline.cpp
-  XeGPU/SetGpuFastMath.cpp
-  XeGPU/SetLayouts.cpp
-  XeGPU/Attention/AttentionUtils.cpp
-  XeGPU/Attention/HoistAttentionVLoad.cpp
-  XeGPU/Attention/SetAttentionPrefetch.cpp
-  XeGPU/Attention/SetAttentionLayouts.cpp
   Host/MemrefCopyToGpuMemcpy.cpp
   Host/GpuToGcGpu.cpp
   DEPENDS

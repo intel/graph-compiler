@@ -41,7 +41,10 @@ struct CompileOptions {
   CompileOptions(unsigned id) : arch(DeviceInfo::idToArch(id)) {}
   CompileOptions(const std::string &arch) : arch(arch) {}
   std::string arch;
-  std::string igcOpts;
+  // Compilation backend, e.g. "xegpu". If empty, the default one is used.
+  std::string backend;
+  // Backend-specific options: space-separated key=value pairs.
+  std::string backendOpts;
   bool wait{true};
   bool dump{false};
 };

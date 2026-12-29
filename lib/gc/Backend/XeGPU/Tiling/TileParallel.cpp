@@ -3,7 +3,7 @@
 namespace mlir::gc {
 #define GEN_PASS_DECL_TILEPARALLEL
 #define GEN_PASS_DEF_TILEPARALLEL
-#include "gc/Transforms/Passes.h.inc"
+#include "gc/Backend/XeGPU/Passes.h.inc"
 } // namespace mlir::gc
 
 namespace {

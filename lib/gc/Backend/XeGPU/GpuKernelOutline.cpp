@@ -36,7 +36,7 @@ using namespace mlir::gc;
 namespace mlir::gc {
 #define GEN_PASS_DECL_GPUKERNELOUTLINE
 #define GEN_PASS_DEF_GPUKERNELOUTLINE
-#include "gc/Transforms/Passes.h.inc"
+#include "gc/Backend/XeGPU/Passes.h.inc"
 } // namespace mlir::gc
 
 namespace {
