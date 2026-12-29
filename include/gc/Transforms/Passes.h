@@ -9,6 +9,7 @@
 #ifndef GC_PASSES_H
 #define GC_PASSES_H
 
+#include "gc/CompileTarget.h"
 #include <mlir/Pass/Pass.h>
 #include <mlir/Pass/PassOptions.h>
 
@@ -25,6 +26,14 @@ class OpPassManager;
 namespace gc {
 struct GpuDevicePropsOptions;
 struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
+#if GC_ENABLE_OCL
+  Option<CompileTarget> target{
+      *this, "target", llvm::cl::desc("GPU lowering target."),
+      llvm::cl::values(
+          clEnumValN(CompileTarget::Default, "default", "Default target"),
+          clEnumValN(CompileTarget::OpenCL, "opencl", "OpenCL C")),
+      llvm::cl::init(CompileTarget::Default)};
+#endif
   Option<std::string> arch{*this, "arch",
                            llvm::cl::desc("GPU architecture name."),
                            llvm::cl::init("")};
@@ -46,8 +55,15 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   // the file cache key calculations.
   // IMPORTANT: All new options must be added here!
   void addCacheKeyOpts(llvm::SmallVectorImpl<llvm::StringRef> &opts) const {
+#if GC_ENABLE_OCL
+    llvm::StringRef targetName =
+        target == CompileTarget::OpenCL ? "opencl" : "default";
+    opts.append({arch, igcCmdOptions, targetName,
+                 enableAttentionPrefetch ? "1" : "0", wait ? "1" : "0"});
+#else
     opts.append({arch, igcCmdOptions, enableAttentionPrefetch ? "1" : "0",
                  wait ? "1" : "0"});
+#endif
   }
 
   // The following options do not impact the compilation result

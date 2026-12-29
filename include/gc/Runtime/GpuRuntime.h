@@ -121,12 +121,13 @@ GC_RT_SYM(gcGpuAllocShared);
 GC_RT_SYM(gcGpuAllocHost);
 GC_RT_SYM(gcGpuFree);
 GC_RT_SYM(gcGpuMemcpy);
+GC_RT_SYM(gcGpuMemcpyFromHost);
 GC_RT_SYM(gcGpuWait);
 #undef GC_RT_SYM
 } // namespace sym
 
 using SymbolAddr = std::pair<const char *, void *>;
-using RtSymbols = std::array<SymbolAddr, 9>;
+using RtSymbols = std::array<SymbolAddr, 10>;
 
 // All timestamps are host std::chrono::steady_clock nanoseconds.
 struct GpuRuntimeEvent {
@@ -196,6 +197,10 @@ template <typename K, typename E, typename M> struct GpuRuntime {
   virtual void free(Memory *ptr) = 0;
   virtual Event *memcpy(const Memory *src, Memory *dst, size_t size,
                         Event *const *deps, uint32_t nDeps) = 0;
+  virtual Event *memcpyFromHost(const void *src, Memory *dst, size_t size,
+                                Event *const *deps, uint32_t nDeps) {
+    return memcpy(static_cast<const Memory *>(src), dst, size, deps, nDeps);
+  }
   // The events ownership is transferred back to the runtime.
   virtual void wait(Event *const *events, uint32_t nEvents) = 0;
   // Returns nullptr if profiling is not supported by the runtime or the env var
@@ -257,6 +262,12 @@ template <typename K, typename E, typename M> struct GpuRuntime {
             sym::gcGpuWaitName,
             +[](Rt *rt, Event *const *events, uint32_t nEvents) {
               rt->wait(events, nEvents);
+            }),
+        entry(
+            sym::gcGpuMemcpyFromHostName,
+            +[](Rt *rt, const void *src, Memory *dst, size_t size,
+                Event *const *deps, uint32_t nDeps) {
+              return rt->memcpyFromHost(src, dst, size, deps, nDeps);
             }),
     };
     return syms;

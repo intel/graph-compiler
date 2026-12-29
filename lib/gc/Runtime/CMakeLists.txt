@@ -1,3 +1,8 @@
 if(GC_ENABLE_ZE)
   add_subdirectory(Ze)
 endif()
+if(GC_ENABLE_OCL)
+  find_package(OpenCL REQUIRED)
+  target_link_libraries(GcInterface INTERFACE OpenCL::OpenCL)
+  add_subdirectory(Ocl)
+endif()

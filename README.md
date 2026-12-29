@@ -55,3 +55,10 @@ The summary is printed to stderr if neither a file nor a directory is set.
 ```bash
 ./build/bin/gc-opt --gpu-dev-props='arch=bmg' --gc-gpu-pipeline='dump' linalg_on_tensors.mlir
 ```
+
+## OpenCL C lowering and runtime
+
+Set `-DGC_ENABLE_OCL=ON` to build the OpenCL C lowering target and runtime.
+Select it with `CompileOptions::target = CompileTarget::OpenCL` or
+`--gc-gpu-pipeline='target=opencl'`. Create an `OclRuntime` from an OpenCL
+command queue and link the `GraphCompiler` target.
