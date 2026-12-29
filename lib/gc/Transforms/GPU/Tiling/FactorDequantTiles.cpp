@@ -49,6 +49,7 @@
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "mlir/Dialect/Utils/StructuredOpsUtils.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -235,13 +236,17 @@ FailureOr<Match> match(linalg::MatmulOp mm) {
     return fail("unsupported indexing maps");
   m.nAcc = *nAcc;
 
-  // Check the element types: f16/bf16 x and an f32 accumulator. The partial
-  // sums are added to the accumulator after scaling, so they must not be
-  // rounded to f16.
-  Type xTy = getElementTypeOrSelf(mm.getDpsInputs()[0]);
-  if (!(xTy.isF16() || xTy.isBF16()) ||
+  // Check the element types: f16/bf16 x and rhs, and an f32 accumulator. The
+  // partial sums are added to the accumulator after scaling, so they must not
+  // be rounded to f16.
+  auto isF16OrBF16 = [](Value v) {
+    Type t = getElementTypeOrSelf(v);
+    return t.isF16() || t.isBF16();
+  };
+  if (!isF16OrBF16(mm.getDpsInputs()[0]) ||
+      !isF16OrBF16(mm.getDpsInputs()[1]) ||
       !getElementTypeOrSelf(mm.getDpsInits()[0]).isF32())
-    return fail("not f16/bf16 x with an f32 accumulator");
+    return fail("not f16/bf16 x and rhs with an f32 accumulator");
 
   // Find deq, the generic that produces the rhs, possibly through rhsSlice.
   SmallVector<int64_t> rhsToDeq; // rhs dim -> deq result dim.
@@ -389,8 +394,8 @@ void rewrite(RewriterBase &rewriter, Match &m) {
   IRMapping mapping;
   auto qGen = cast<linalg::GenericOp>(rewriter.clone(*deq, mapping));
   Operation *yield = qGen.getBody()->getTerminator();
-  rewriter.modifyOpInPlace(yield,
-                           [&] { yield->setOperand(0, mapping.lookup(m.q)); });
+  rewriter.modifyOpInPlace(
+      yield, [&] { yield->setOperand(0, mapping.lookupOrDefault(m.q)); });
   for (Operation &op :
        llvm::make_early_inc_range(llvm::reverse(*qGen.getBody())))
     if (isOpTriviallyDead(&op)) rewriter.eraseOp(&op);
@@ -412,11 +417,12 @@ void rewrite(RewriterBase &rewriter, Match &m) {
       arith::ConstantOp::create(rewriter, loc, rewriter.getF32FloatAttr(0));
   auto zeroFill = linalg::FillOp::create(rewriter, loc, zero, zeroEmpty);
   setTiles(zeroFill, tilesRef());
-  Value p = linalg::MatmulOp::create(rewriter, loc, TypeRange{accTy},
-                                     ValueRange{mm.getDpsInputs()[0], rhs},
-                                     ValueRange{zeroFill.getResult(0)},
-                                     mm->getAttrs())
-                .getResult(0);
+  // The same matmul (properties such as indexing_maps, discardable attributes
+  // and body), with q as the rhs and the zero tile as the init.
+  Value p =
+      mlir::clone(rewriter, mm, TypeRange{accTy},
+                  ValueRange{mm.getDpsInputs()[0], rhs, zeroFill.getResult(0)})
+          .getResult(0);
 
   // 3. Build the epilogue acc + s * p (an fma), with s indexed by n.
   int64_t rank = accTy.getRank();

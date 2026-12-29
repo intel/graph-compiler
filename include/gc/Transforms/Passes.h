@@ -44,7 +44,9 @@ struct GPUPipelineOptions : PassPipelineOptions<GPUPipelineOptions> {
   Option<bool> factorDequant{
       *this, "factor-dequant",
       llvm::cl::desc("Apply dequantization scales per output (the "
-                     "factor-dequant-tiles pass)."),
+                     "factor-dequant-tiles pass). Changes the rounding: "
+                     "(w - z) * s is no longer rounded to f16, the scale is "
+                     "applied in f32 after the contraction."),
       llvm::cl::init(true)};
 
   // Add options that affect the compilation result. They are used as a salt for

@@ -127,6 +127,10 @@ def FactorDequantTiles : Pass<"factor-dequant-tiles", "func::FuncOp"> {
       %q   = linalg.generic ins(%w, %z) { yield w - z }
       %p   = linalg.matmul ins(%x, %q) outs(0.0 : f32)
       %acc = linalg.generic ins(%p, %s) outs(%acc) { fma(s, p, acc) }  // f32
+
+    This changes the rounding: the dequantized weights `(w - z) * s` are no
+    longer rounded to f16; the scale is applied in f32 after the contraction.
+    This is more accurate, but the results differ from the unfactored form.
   }];
   let dependentDialects = ["arith::ArithDialect", "linalg::LinalgDialect",
                            "math::MathDialect", "tensor::TensorDialect"];
