@@ -32,30 +32,34 @@ def dequantize_weights(weights, scales, zero_points):
     ).astype(np.float16)
 
 
+def quantized_grouped_matmul_reference(offsets, tokens, scales, zero_points, weights):
+    """Grouped matmul with weights dequantized in FP16, one active expert at a time."""
+    result = np.empty((tokens.shape[0], weights.shape[1]), dtype=tokens.dtype)
+    start = 0
+    for expert, end in enumerate(offsets):
+        end = int(end)
+        if end != start:
+            expert_slice = slice(expert, expert + 1)
+            result[start:end] = grouped_matmul_reference(
+                tokens[start:end],
+                dequantize_weights(
+                    weights[expert_slice],
+                    scales[expert_slice],
+                    zero_points[expert_slice],
+                ),
+                [end - start],
+            )
+        start = end
+    return result
+
+
 def swiglu_reference(offsets, tokens, *projections):
     if len(projections) not in (3, 6):
         raise ValueError("SwiGLU requires one stacked or two split projections")
-    projected = []
-    for scales, zero_points, weights in zip(
-        projections[0::3], projections[1::3], projections[2::3]
-    ):
-        result = np.empty((tokens.shape[0], weights.shape[1]), dtype=tokens.dtype)
-        start = 0
-        for expert, end in enumerate(offsets):
-            end = int(end)
-            if end != start:
-                expert_slice = slice(expert, expert + 1)
-                result[start:end] = grouped_matmul_reference(
-                    tokens[start:end],
-                    dequantize_weights(
-                        weights[expert_slice],
-                        scales[expert_slice],
-                        zero_points[expert_slice],
-                    ),
-                    [end - start],
-                )
-            start = end
-        projected.append(result)
+    projected = [
+        quantized_grouped_matmul_reference(offsets, tokens, *projections[i : i + 3])
+        for i in range(0, len(projections), 3)
+    ]
     if len(projected) == 1:
         gate, up = np.split(projected[0], 2, axis=-1)
     elif len(projected) == 2:

@@ -304,6 +304,11 @@ NB_MODULE(graph_compiler, m) {
 
         for (size_t i = 0; i < args.size(); ++i) {
           nb::object arg = args[i];
+          // A Python int is an index or i64 scalar argument.
+          if (nb::isinstance<nb::int_>(arg)) {
+            builder.store(ArgStorage(nb::cast<int64_t>(arg)));
+            continue;
+          }
           // Avoid copy if the tensor is already on the device and contiguous
           if (isTensor(arg) && nb::cast<bool>(arg.attr("is_contiguous")())) {
             auto addr = nb::cast<uintptr_t>(arg.attr("data_ptr")());

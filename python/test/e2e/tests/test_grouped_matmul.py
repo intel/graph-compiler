@@ -43,7 +43,8 @@ def test_tensor_input_validation(values, bits, order):
         TensorInput(values, bits, order)
 
 
-def grouped_matmul_mlir(experts, reduction, columns):
+def grouped_matmul_mlir(experts, reduction, columns, max_group_size=False):
+    """With max_group_size, the hint is the last argument, an index."""
     return Template(
         """
 #lhs = affine_map<(e, m, n, k) -> (m, k)>
@@ -53,7 +54,7 @@ def grouped_matmul_mlir(experts, reduction, columns):
 module {
   func.func @main(%tokens: tensor<?x${reduction}xf16>,
                   %weights: tensor<${experts}x${columns}x${reduction}xf16>,
-                  %offsets: tensor<${experts}xi32>) -> tensor<?x${columns}xf16> {
+                  %offsets: tensor<${experts}xi32>${hint_argument}) -> tensor<?x${columns}xf16> {
     %c0 = arith.constant 0 : index
     %zero = arith.constant 0.000000e+00 : f16
     %rows = tensor.dim %tokens, %c0 : tensor<?x${reduction}xf16>
@@ -64,12 +65,18 @@ module {
         indexing_maps = [#lhs, #weights, #offsets, #result]
       }> ins(%tokens, %weights, %offsets : tensor<?x${reduction}xf16>,
               tensor<${experts}x${columns}x${reduction}xf16>, tensor<${experts}xi32>)
-          outs(%init : tensor<?x${columns}xf16>) -> tensor<?x${columns}xf16>
+          ${hint} outs(%init : tensor<?x${columns}xf16>) -> tensor<?x${columns}xf16>
     return %output : tensor<?x${columns}xf16>
   }
 }
 """
-    ).substitute(experts=experts, reduction=reduction, columns=columns)
+    ).substitute(
+        experts=experts,
+        reduction=reduction,
+        columns=columns,
+        hint_argument=", %max_group_size: index" if max_group_size else "",
+        hint="max_group_size(%max_group_size)" if max_group_size else "",
+    )
 
 
 @pytest.mark.gpu
@@ -108,3 +115,38 @@ def test_grouped_matmul_accumulator_precision(run_e2e):
         rtol=0,
         atol=0,
     )
+
+
+@pytest.mark.gpu
+def test_grouped_matmul_max_group_size():
+    """Pass the max_group_size hint as an index argument, i.e. a Python int.
+
+    Rows of a group longer than the hint are not computed, so a smaller hint
+    shows that the value reaches the kernel.
+    """
+    import graph_compiler
+
+    counts = (1, 7, 17, 39)
+    rng = np.random.default_rng(0)
+    tokens = (rng.standard_normal((sum(counts), 128)) * 0.1).astype(np.float16)
+    weights = (rng.standard_normal((len(counts), 256, 128)) * 0.1).astype(np.float16)
+    offsets = np.cumsum(counts, dtype=np.int32)
+    expected = grouped_matmul_reference(tokens, weights, offsets)
+    module = graph_compiler.GpuModule(
+        grouped_matmul_mlir(len(counts), 128, 256, max_group_size=True)
+    )
+    for hint in (max(counts), 16):
+        output = np.full_like(expected, np.nan)
+        module(tokens, weights, offsets, hint, output)
+        computed = np.concatenate(
+            [
+                np.arange(end - count, end - count + min(count, hint))
+                for end, count in zip(offsets, counts)
+            ]
+        )
+        np.testing.assert_allclose(
+            output[computed], expected[computed], rtol=1e-2, atol=1e-3
+        )
+        assert (len(computed) == len(output)) == (hint == max(counts))
+        if len(computed) < len(output):
+            assert not np.allclose(output, expected, rtol=1e-2, atol=1e-3)
