@@ -4,6 +4,7 @@ gc_add_mlir_library(
   GcGpuPasses
   Pipeline.cpp
   Preprocess/GpuDeviceProps.cpp
+  Preprocess/FuseRoutedReduction.cpp
   Preprocess/TensorConcatToLinalg.cpp
   Preprocess/TensorReshapeToLinalg.cpp
   Preprocess/Decomposition.cpp
