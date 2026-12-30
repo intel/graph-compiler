@@ -22,18 +22,19 @@
 
 // The k-loop with the original 6D wg tile sizes preserved verbatim.
 // CHECK:         scf.for
+// CHECK-SAME:      iter_args(%{{[^ ]+}} = %{{[^ ]+}}, %[[M_PREV:[^ ]+]] = %{{[^ ]+}}, %{{[^ ]+}} = %{{[^ ]+}})
 // CHECK:           linalg.transpose
 // CHECK-SAME:        gc.tiling.wg_tile_sizes = array<i64: 0, 64>
 // QK matmul: iteration (m, k2, k1) -> [128, 64, 0]
 // CHECK:           linalg.matmul {{.*}}gc.tiling.wg_tile_sizes = array<i64: 128, 64, 0>
-// The row max and the running max use maxnumf, not maximumf.
-// CHECK:           linalg.reduce
+// The row max is one maxnumf reduction (not maximumf) whose init is the
+// loop's running-max argument. No separate max follows it.
+// CHECK:           %[[ROW_MAX:.+]] = linalg.reduce ins(%{{.*}}) outs(%[[M_PREV]] : tensor<?xf32>)
 // CHECK-SAME:        gc.tiling.wg_tile_sizes = array<i64: 128, 64>
 // CHECK-NEXT:        ({{.*}}) {
 // CHECK-NEXT:          %{{.*}} = arith.maxnumf
-// CHECK:           linalg.generic {{.*}}gc.tiling.wg_tile_sizes = array<i64: 128>
-// CHECK-NEXT:      ^bb0
-// CHECK-NEXT:        %{{.*}} = arith.maxnumf
+// CHECK-NOT:       arith.maxnumf
+// CHECK:           linalg.broadcast ins(%[[ROW_MAX]] : tensor<?xf32>)
 // PV matmul: iteration (m, n, k2) -> [128, 0, 64]
 // CHECK:           linalg.matmul {{.*}}gc.tiling.wg_tile_sizes = array<i64: 128, 0, 64>
 // CHECK:         } {gc.tiling.level = 1 : i8, gc.tiling.wg_tile_sizes = array<i64: 1, 1, 128, 0, 0, 0>}

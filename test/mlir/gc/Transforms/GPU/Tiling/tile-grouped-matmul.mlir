@@ -16,7 +16,9 @@
 // CHECK-DAG:   #[[MAP_C:.+]] = affine_map<(d0, d1, d2) -> (d0, d1)>
 // CHECK-LABEL: func.func @grouped_matmul
 // CHECK-SAME:    %[[LHS:[^:]+]]: tensor<?x256xf16>, %[[WEI:[^:]+]]: tensor<8x512x256xf16>, %[[OFFS:[^:]+]]: tensor<8xi32>
-// CHECK:         scf.forall (%[[E:[^,]+]], %[[M:[^,]+]], %[[N:[^)]+]]) = (0, 0, 0) to (8, %[[TOTAL:[^,]+]], 512) step (1, [[#TM:]], [[#TN:]])
+//                The work-group loop is ordered (n, m, expert): the column tiles
+//                go to block x.
+// CHECK:         scf.forall (%[[N:[^,]+]], %[[M:[^,]+]], %[[E:[^)]+]]) = (0, 0, 0) to (512, %[[TOTAL:[^,]+]], 8) step ([[#TN:]], [[#TM:]], 1)
 // CHECK-SAME:      shared_outs(%[[OUT:[^ ]+]] = %{{[^)]+}})
 //                  The tile's rows, clamped to the bounds of the row loop.
 // CHECK:           %[[TILE:.+]] = affine.min {{.*}}(%[[M]])[%[[TOTAL]]]
@@ -35,9 +37,11 @@
 // CHECK:           %[[CLAMPED:.+]] = arith.minsi %[[TILE]], %[[AVAIL]]
 // CHECK:           %[[SIZE:.+]] = arith.maxsi {{.*}}%[[CLAMPED]]
 // CHECK:           %[[OUT_T:.+]] = tensor.extract_slice %[[OUT]][%[[ROW0]], %[[N]]] [%[[SIZE]], [[#TN]]] [1, 1]
-// CHECK:           %[[INIT:.+]] = linalg.fill {{.*}}gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]]>{{.*}} outs(%[[OUT_T]]
+// CHECK:           %[[INIT16:.+]] = linalg.fill {{.*}} outs(%[[OUT_T]]
+// CHECK:           %[[INIT:.+]] = linalg.generic {{.*}} ins(%[[INIT16]] : tensor<?x[[#TN]]xf16>) outs(%{{.+}} : tensor<?x[[#TN]]xf32>)
+// CHECK:             arith.extf {{.*}} : f16 to f32
 //                  The K loop of the plain matmul.
-// CHECK:           %[[RES:.+]] = scf.for %[[K:[^ ]+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%{{[^ ]+}} = %[[INIT]])
+// CHECK:           %[[ACC:.+]] = scf.for %[[K:[^ ]+]] = %{{.+}} to %{{.+}} step %{{.+}} iter_args(%{{[^ ]+}} = %[[INIT]]) -> (tensor<?x[[#TN]]xf32>)
 //                  Consecutive WG/SG slices are merged; the expert dim is dropped.
 // CHECK:             tensor.extract_slice %[[LHS]][%[[ROW0]], %[[K]]] [%[[SIZE]], 64] [1, 1]
 // CHECK:             tensor.extract_slice %[[WEI]][%[[E]], %[[N]], %[[K]]] [1, [[#TN]], 64] [1, 1, 1]
@@ -45,6 +49,11 @@
 // CHECK:             linalg.matmul indexing_maps = [#[[MAP_A]], #[[MAP_B]], #[[MAP_C]]]
 // CHECK-SAME:          gc.tiling.level = 1
 // CHECK-SAME:          gc.tiling.wg_tile_sizes = array<i64: [[#TM]], [[#TN]], 64>
+// CHECK-SAME:          -> tensor<?x[[#TN]]xf32>
+// CHECK-NOT:       arith.truncf
+// CHECK:           } {gc.tiling.level = 1 : i8}
+// CHECK:           %[[RES:.+]] = linalg.generic {{.*}} ins(%[[ACC]] : tensor<?x[[#TN]]xf32>)
+// CHECK:             arith.truncf {{.*}} : f32 to f16
 // CHECK:           scf.forall.in_parallel
 // CHECK:             tensor.parallel_insert_slice %[[RES]] into %[[OUT]][%{{.+}}, %[[N]]] [%{{.+}}, [[#TN]]] [1, 1]
 // CHECK-NOT:     linalgx.grouped_matmul
@@ -71,7 +80,7 @@ func.func @grouped_matmul(%lhs: tensor<?x256xf16>, %wei: tensor<8x512x256xf16>, 
 
 // CHECK-LABEL: func.func @grouped_matmul_max_group_size
 // CHECK-SAME:    %{{[^:]+}}: tensor<?x256xf16>, %{{[^:]+}}: tensor<8x512x256xf16>, %{{[^:]+}}: tensor<8xi32>, %[[MAX:[^:]+]]: index
-// CHECK:         scf.forall (%{{[^,]+}}, %[[M:[^,]+]], %{{[^)]+}}) = (0, 0, 0) to (8, %[[MAX]], 512) step (1, {{[0-9]+}}, {{[0-9]+}})
+// CHECK:         scf.forall (%{{[^,]+}}, %[[M:[^,]+]], %{{[^)]+}}) = (0, 0, 0) to (512, %[[MAX]], 8) step ({{[0-9]+}}, {{[0-9]+}}, 1)
 // CHECK:           affine.min {{.*}}(%[[M]])[%[[MAX]]]
 // CHECK:           linalg.matmul
 // CHECK-NOT:     linalgx.grouped_matmul

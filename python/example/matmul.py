@@ -1,6 +1,8 @@
+import os
+
 import torch
-import torch.utils.benchmark as benchmark
 import graph_compiler as gc
+from graph_compiler.profiler import profile
 
 M = 2048
 K = 8192
@@ -46,34 +48,24 @@ def bench():
     ub = tb.usm()
     uc = tc.usm()
     mod = gc.GpuModule(MLIR, dump=False)
-
-    # # Warmup
     ttc = tc.to(IDT)
-    for _ in range(100):
+
+    @profile(iters=10, warmup=10, flush_cache=True)
+    def graph_compiler():
         mod(ua, ub, uc)
+
+    # Not executed by the GC runtime, only the total time is reported
+    @profile(iters=10, warmup=10, flush_cache=True)
+    def pytorch():
         torch.matmul(ta, tb, out=ttc)
         torch.xpu.synchronize()
 
-    # Benchmark torch.matmul
-    t_torch = benchmark.Timer(
-        stmt="torch.matmul(ta, tb, out=tc); torch.xpu.synchronize()",
-        globals={
-            "torch": torch,
-            "ta": ta,
-            "tb": tb,
-            "tc": ttc,
-        },
-    )
-
-    # Benchmark graph_compiler
-    t_gc = benchmark.Timer(
-        stmt="mod(ua, ub, uc)", globals={"mod": mod, "ua": ua, "ub": ub, "uc": uc}
-    )
-
-    print("Graph Compiler:", t_gc.timeit(100))
-    print("PyTorch matmul:", t_torch.timeit(100))
+    graph_compiler()
+    pytorch()
 
 
 if __name__ == "__main__":
+    # Must be set before the GPU runtime is initialized
+    os.environ.setdefault("GC_GPURT_PROFILE", "1")
     test()
     bench()

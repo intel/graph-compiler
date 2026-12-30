@@ -72,6 +72,7 @@ static LogicalResult applyPadding(IRRewriter &rewriter,
     FailureOr<linalg::PadTilingInterfaceResult> result =
         linalg::rewriteAsPaddedOp(rewriter, tilingOp, options);
     if (failed(result)) return failure();
+    ::mlir::gc::replaceUnreadInitPadsWithEmpty(rewriter, *result);
     rewriter.replaceOp(tilingOp, result->replacements);
     return success();
   }

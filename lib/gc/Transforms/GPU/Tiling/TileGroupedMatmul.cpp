@@ -56,6 +56,10 @@ struct TileGroupedMatmul final
     using GMM = linalgx::GroupedMatmulOp;
     tg.tiles[GMM::kExpertDim] = 1;
     tg.sgTiles[GMM::kExpertDim] = 1;
+    // Order the work-group loop as (n, m, expert): n goes to block x, which is
+    // dispatched fastest, so adjacent work-groups reuse the same token rows
+    // and expert weights in cache.
+    tg.interchange = {GMM::kNDim, GMM::kMDim, GMM::kExpertDim, GMM::kKDim};
   }
 
   void computeSgTiles(Target &tg) override {
@@ -72,6 +76,31 @@ struct TileGroupedMatmul final
         tg.sgTiles[i] = kReductionTile;
       }
     }
+  }
+
+  LoopLikeOpInterface apply(Target &tg, bool fuseWgOps = true,
+                            bool simplify = true) override {
+    bool grouped = isa<linalgx::GroupedMatmulOp>(tg.op.getOperation());
+    if (!grouped) return TilingPass::apply(tg, fuseWgOps, simplify);
+
+    using GMM = linalgx::GroupedMatmulOp;
+    int64_t outputTiles[] = {static_cast<int64_t>(tg.tiles[GMM::kMDim]),
+                             static_cast<int64_t>(tg.tiles[GMM::kNDim])};
+    auto loop = TilingPass::apply(tg, fuseWgOps, simplify);
+    if (!loop) return loop;
+
+    auto tagConversion = [&](Operation *op) {
+      auto generic = dyn_cast_or_null<linalg::GenericOp>(op);
+      if (generic &&
+          isa<arith::ExtFOp, arith::TruncFOp>(generic.getBody()->front()))
+        mergeWgTileSizesAttr(generic, outputTiles);
+    };
+    loop->walk([&](linalg::MatmulOp matmul) {
+      tagConversion(matmul.getDpsInits().front().getDefiningOp());
+      for (Operation *user : matmul.getResult(0).getUsers())
+        tagConversion(user);
+    });
+    return loop;
   }
 };
 
