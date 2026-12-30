@@ -11,7 +11,7 @@ gc_add_mlir_library(
   LINK_LIBS
   PUBLIC
   GcInterface
-  GcGpuPasses
+  GcGpuPipeline
   GcJitEngine
   GcUtils)
 
